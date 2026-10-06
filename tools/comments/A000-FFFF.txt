@@ -1,0 +1,1123 @@
+# Comments for A000h-FFFFh. Mode numbers (31h): 0 = MON, 1 = BERT, 2 = ECHO, 3 = POLL, 9 = XMIT.
+# SCC: even registers (FD00+2n) = channel B, odd = channel A (WR9 status-high vectors).
+
+@A059
+| Init handler of the line-setup menus (menu table 8467h via MENU_INIT_CURRENT). Builds a compact
+| one-line summary of the setup record of menu 31h in the LCD line-2 buffer (page 2 DBh..):
+|   <duplex F/H/M><T|C>-<level 8..5><parity O/E/M/S/N>-<A1|SY|BO>[2]-<I|E>-<speed 5 digits>
+| e.g. "FT-8N-A1-I-09600". Byte 0 low nibble = duplex, bit 4 = DTE(T)/DCE(C); byte 1 bits 0-2 =
+| level, high nibble = parity; byte 2 bits 0-1 = protocol, bit 4 = clock INT/EXT, bits 7/6 =
+| stop bits; bytes 3-4 = speed word. Menus 4/5 use the "FHM" table at B351h instead.
+| The first buffer byte is FFh normally, FEh (a marker glyph (?)) when menu 1 has page 2 ADh.0
+| set or menu 5 has record byte 0Eh bit 7 set. Sets the cursor byte C1h = 1Dh.
+| In: P1 = page 2.  Out: line-2 buffer filled, R1 advanced inside the record.
+=A059 R1 = record of menu 31h (page 2)
+=A05C first char of line-2 buffer
+=A061 menu 1 (BERT): ADh.0 -> FEh marker
+=A070 duplex letters "FHM"
+=A075 menus 4/5 use the alternate table at B351h
+=A07D menu 5: record byte 0Eh bit 7 -> marker
+=A094 byte 0: duplex nibble -> F/H/M
+=A09E 'T' (DTE) ...
+=A0A3 ... or 'C' (DCE) when bit 4 set
+=A0AB byte 1: level bits 0-2 -> '8','7','6','5'
+=A0C0 byte 1 high nibble -> parity letter O/E/M/S/N
+=A0D8 byte 2: protocol bits 0-1 -> "A1","SY","BO"
+=A0F4 ASYNC with 2 stop bits -> overwrite '1' by '2'
+=A101 'I' internal clock ...
+=A106 ... or 'E' external (byte 2 bit 4)
+=A10E skip to speed word (bytes 3-4)
+=A110 speed as 5 decimal digits
+=A113 cursor position for the edit cursor
+
+@A12C
+| Prints the line parameters of the setup of menu 31h on the printer (PRINT/RESULTS output):
+| "DTE"/"DCE", then LINE = duplex (FULL/HALF/MULTI), PROTO = protocol with its details (ASYN:
+| STOP BIT=1/2/1.5 and BCC; SYNC: sync chars and BCC OFF/LRC/CRC via 9E79h/9D18h/9D86h; BOP:
+| NRZ/NRZI), CLOCK = INT/EXT plus the speed lines from 98FDh, CODE = name (or "usr-n" for code
+| 5), LEVEL = 8/7/6/5 and PARITY = ODD/EVEN/MARK/SPACE/NONE, then the line from 99F4h.
+| Labels are taken as fixed-length slices of the string at A305h. Byte 2 of the record is kept
+| in 26h while printing. Menu 5 calls an empty hook (B36Bh).
+| In: 31h = menu, P1 = page 2 afterwards.
+=A12F setup records live in page 2
+=A132 byte 0 high nibble: 0 = DTE, else DCE
+=A145 "LINE = "
+=A14D duplex nibble kept in 26h
+=A152 menus 4/5 use "FULL/HALF/MULTI" at B355h
+=A164 DPTR += duplex * 6
+=A171 menu 5: extra hook (empty)
+=A17C "PROTO = "
+=A184 26h = record byte 2 (protocol/clock/stop bits)
+=A18F "ASYN "/"SYNC "/"BOP  " table, 6 bytes each
+=A19F bit 1 = BOP, bit 0 = SYNC, else ASYNC
+=A1A7 SYNC: sync chars, then BCC setting
+=A1C0 bit 2 = BCC on; bit 5 selects LRC or CRC
+=A1E7 BOP: NRZ or NRZI (bit 3)
+=A1F9 ASYNC: "STOP BIT="
+=A203 bit 6 = 1.5 stop bits
+=A208 '1', or '2' when bit 7 set
+=A231 "1.5"
+=A240 "CLOCK = "
+=A251 byte 2 bit 4: INT/EXT
+=A25F speed lines (TX/RX speed) via 98FDh
+=A270 "CODE = "
+=A278 code 5 = user code: print "usr-n"
+=A294 other codes: length/offset pair from A32Ch
+=A2B1 "LEVEL ="
+=A2BE level 0-3 -> '8','7','6','5'
+=A2CD "PARITY = "
+=A2D5 parity nibble -> offset in PARITY_STR_TBL
+=A2EF final line built by 99F4h
+
+@A2F9
+| DPTR = DPTR + A*B (16-bit). Used to index tables of fixed-size entries.
+| In: A = index, B = entry size, DPTR = table.  Out: DPTR = entry; A, B destroyed.
+=A2F9 B:A = index * size
+=A300 add the high byte with carry
+
+@A33F
+| TRAP- setup screen (entered from TBL_8E90 in the key handler). Builds "TRAP-<pos>-<cond>" in
+| line 1 (TRAP_SHOW_LINE1), clears line 2, sets edit mode B0h = 0 and yields to the key loop.
+| The code after YIELD_TO_KEY_LOOP is the key continuation: key 86h -> edit the condition
+| (A3B0h), key 87h -> edit the position (A355h), anything else -> generic key handling (8E5Eh).
+| The trap settings live in page 1: 5Fh bits 0-1 = position (OFF/POS/CTR/PRE), bits 4-7 =
+| condition (ERROR/E1M/E1S/SYLOS/user), 60h low nibble = user trap message number.
+=A345 B0h = 0: display mode, no field edit
+=A349 continuation: A = key code
+=A34C key 86h -> condition field
+=A352 key 87h -> position field
+
+@A355
+| Edits field 1 of the TRAP screen: the trap position OFF/POS/CTR/PRE. Moves the cursor to the
+| field (C8h-1), loads the current value from page 1 5Fh bits 0-1 and calls FIELD_EDIT_HANDLER
+| with the descriptor at A392h. The code after the call is the "accepted" continuation: the
+| chosen index is merged back into 5Fh bits 0-1 and the field exit code in R1 is dispatched
+| through TBL_A388 (0 = done, 1 = accept, 2 = this field again, 3 = leave menu, 4 = next field).
+=A358 cursor on the position field
+=A35D current position = page 1 5Fh bits 0-1
+=A36B edit; resumes here with A = selection
+=A370 store into 5Fh bits 0-1
+=A37E dispatch on the field exit code R1
+=A385 other keys: common handling
+
+@A3B0
+| Edits field 2 of the TRAP screen: the trap condition. The value passed to the selector routine
+| 9B06h (descriptor A3FCh: ERROR/E1M/E1S/SYLOS/user) is 5Fh high nibble in the low nibble and the
+| user message number (60h) in the high nibble; 9B06h also lets the user enter the digit of the
+| "user" choice. The result goes back to 5Fh bits 4-7, the user digit (page 2 FBh) to 60h, and
+| the exit code R1 is dispatched via the table at A3F2h.
+=A3B3 cursor on the condition field
+=A3B8 combine 60h (user msg no.) and 5Fh condition
+=A3CB choice/digit selector; resumes with A
+=A3D4 condition -> 5Fh high nibble
+=A3DC entered user message digit (page 2 FBh)
+=A3E5 ... -> page 1 60h
+=A3EB dispatch on exit code R1 (table at A3F2h)
+
+@A404
+| Accept action of the TRAP screen (TBL_A388 [1]): copies page 1 5Fh to 60h and redisplays the
+| screen. The MOV A,#00h is dead (overwritten immediately).
+=A409 5Fh -> 60h
+=A411 redisplay TRAP screen
+
+@A414
+| Builds line 1 of the TRAP screen: "TRAP-" + position (4 chars from A399h, index 5Fh bits 0-1)
+| + "-" + condition. Condition 4 (user) is shown as " user" with the user message number (60h
+| low nibble) as a hex digit at D3h; other conditions copy the 6-byte entry from A483h. Ends the
+| buffer with 0Fh and resets the cursor state (C1h = 51h). Used by the TRAP screen and printing.
+| Out: P1 = page 2.
+=A414 "TRAP-" into line-1 buffer (C2h)
+=A41F R7 = 5Fh (pos/cond), R6 = 60h (user msg)
+=A42A position text, 5 bytes per entry
+=A445 condition = 5Fh high nibble
+=A449 4 = user condition
+=A452 user message number as hex digit
+=A45F ERROR/E1M/E1S/SYLOS: 6 bytes per entry
+=A473 end marker 0Fh
+
+@A4A3
+| Capture entry for a character of the odd SCC channel (channel A). Does nothing while the
+| capture is frozen (2Ch.6 set by CAP_STOP); otherwise falls into CAP_STORE_ODD_CH_FORCE.
+| In: R6 = character.
+=A4A3 frozen -> return
+
+@A4A7
+| Stores character R6 of the odd channel into the monitor capture ring buffer. Buffer records
+| are 3 bytes in XRAM pages 08h-1Fh: status (bit 0 = slot 1 valid, bit 1 = slot 2 valid, bit 2/3
+| = FIGS shift state of slot 1/2), slot 1 char (odd channel), slot 2 char (even channel).
+| 42h/43h = write pointer (offset/P1 page byte). If the current record already holds a slot-1
+| char a new record is started (+3, wrap from page FFh back to 44h/45h, setting 2Ch.5 =
+| wrapped). After a trigger (2Ch.7) the post-trigger counter 37h/38h is decremented per new
+| record; at zero the capture stops (CAP_STOP). The char is masked with 40h (data-bit mask).
+| For 5-level codes (25h.2) FIGS/LTRS are tracked in 25h.0 (25h.3 selects 1Bh/1Fh, else 1Ch/1Fh).
+| If user trapping is armed (2Ch.4) and 24h.6 selects this channel, the user-sequence compare at
+| A58Bh runs. Called directly (without the freeze test) from the POLL code at 74E6h/7584h.
+| In: R6 = char; 42h/43h, 37h/38h, 40h. Out: P1 changed; R1 destroyed.
+=A4A7 21h.6: test stopped -> ignore
+=A4AA R1/P1 = current record
+=A4B0 slot 1 still free -> use this record
+=A4B3 after trigger: count down post-trigger
+=A4BC post-trigger count expired -> stop
+=A4C0 next record (+3)
+=A4C8 page carry; past page FFh -> wrap
+=A4CE wrapped: flag 2Ch.5, restart at 44h/45h
+=A4DA status of a fresh record = slot 1 valid
+=A4DC mark slot 1, store FIGS state as bit 2
+=A4E9 store masked char in slot 1
+=A4ED 5-level code: track the shift state
+=A4F0 25h.3: ITA2 FIGS = 1Bh / LTRS = 1Fh
+=A4F3 other 5-level code: FIGS = 1Ch
+=A50D user trap armed and this channel selected?
+
+@A514
+| Capture entry for a character of the even SCC channel (channel B); skipped while frozen
+| (2Ch.6), otherwise CAP_STORE_EVEN_CH_FORCE. In: R6 = character.
+=A514 frozen -> return
+
+@A518
+| Same as CAP_STORE_ODD_CH_FORCE for slot 2 (even channel): status bit 1, shift state in bit 3
+| (25h.1), char stored at record offset +2. Also contains the user trap sequence compare (A58Bh),
+| entered from both store routines when 2Ch.4 is set and 24h.6 selects that channel:
+| page 1 B2h/B3h = pointer to the next expected char of the trap message, B4h/B5h = its end,
+| B6h = repeat counter, B7h = repeat-table index, 60h = message number (table of message
+| descriptors at page 1 00h.., lengths at +22h). A char that matches (or 80h = wildcard) advances
+| the pointer; when the whole sequence matched (F0 set) the trap fires inline: 2Ch.7, latch
+| 2Dh.5 (trap output), TXD low, 2Fh.1, trigger position -> page 1 5Ch/5Dh, and if no post-trigger
+| count the capture stops. A mismatch restarts the compare from the message start and checks the
+| char again against the first message char. Called directly from the POLL code (7378h/7416h).
+| In: R6 = char. Out: P1 changed.
+=A518 21h.6: test stopped -> ignore
+=A521 slot 2 still free -> use this record
+=A531 next record (+3), with wrap
+=A54D mark slot 2, FIGS state as bit 3
+=A560 store masked char in slot 2 (offset +2)
+=A564 5-level code shift tracking (25h.1)
+=A584 user trap armed and this channel selected?
+=A58B user trap sequence compare (both channels)
+=A590 page 1 B2h/B3h = next expected trap char
+=A5A6 pointer into user msg pages (bits 7/6 set)
+=A5BE end of message reached?
+=A5C8 B6h = remaining repeats; 0 -> complete (F0)
+=A5D0 next repeat: reload pointer from table
+=A5E8 80h in the message = matches any char
+=A5F5 full sequence matched -> trap fires
+=A5F8 2Ch.7 = triggered, 2Dh.5 = trap output
+=A60E TXD low = trap pulse output (?)
+=A612 trigger position -> page 1 5Ch/5Dh
+=A61E no post-trigger count -> stop capture now
+=A629 mismatch: restart at the message start
+=A646 B7h = message number
+=A659 first message char matches this char?
+=A666 yes: count it (B2h pointer +1)
+
+@A676
+| Prepares the monitor capture and trap logic when a test starts (called from 8FD5h). Turns
+| the trap output (latch bit 5) off; if a user trap is configured (5Fh bit 6 and position != OFF)
+| it checks that user message 60h exists (1C52h, else error "hex digit" message) and loads the
+| compare pointers via 1BC4h into page 1 B2h.. . Then it clears the whole capture area, XRAM
+| pages 08h-1Fh (in POLL mode from page 09h offset 02h), sets the trap condition mask 2Ch from
+| the condition (table A771h; 0 = no trap), and the post-trigger record count 37h/38h from the
+| position: POS = 08FEh (08A8h in POLL), CTR = 04FEh (04D4h in POLL), PRE = 0. Menus 4/5 stop
+| here (B32Eh). Finally it initialises the buffer pointers: 44h/45h = start (also page 1
+| 56h/57h), 58h/59h and 5Ah/5Bh = start+30h, 42h/43h = write pointer, and clears the Baudot
+| shift state; code 3 sets 25h.2, code 4 sets 25h.2 and 25h.3 (ITA2).
+| Out: P1 = page 2.
+=A676 trap output off (latch bit 5)
+=A685 page 1 5Fh: trap position/condition
+=A689 bit 6 = user trap message selected
+=A691 user message number (60h low nibble)
+=A695 message exists? A|B = 0 -> error
+=A6A5 load trap compare descriptor at B2h
+=A6AA 5Eh = 0: view not yet frozen
+=A6AF clear pages 08h..1Fh from offset 0
+=A6B8 POLL (31h = 3): start at page 09h:02h
+=A6C6 clear loop up to page 1Fh end
+=A6D9 trap condition -> 2Ch mask (0 = none)
+=A6EE menus 4/5: no capture
+=A6FC position 1 = POS: long post-trigger count
+=A718 position 2 = CTR: half of the buffer
+=A730 PRE (3): stop right at the trigger
+=A736 buffer start -> 44h/45h and 56h/57h
+=A743 view pointers 58h/59h, 5Ah/5Bh
+=A74F write pointer 42h/43h
+=A759 reset 5-level shift tracking
+=A761 code 4 (Baudot ITA2) -> 25h.2 + 25h.3
+=A76B code 3 (5-level, other) -> 25h.2
+
+@A779
+| Fires the trap: sets 2Ch.7 (triggered) and latch bit 2Dh.5 (trap output/LED), pulls TXD low,
+| sets 2Fh.1 (wakes the task that later releases TXD (?)), stores the current capture write
+| position 42h/43h as trigger position in page 1 5Ch/5Dh, and stops the capture at once if no
+| post-trigger records are configured (37h/38h = 0). Called from the 1 ms timer ISR, the SCC
+| handlers and the BERT task on errors/conditions. Preserves P1 and DPTR.
+=A782 triggered + trap output bit
+=A786 TXD low (trap pulse)
+=A78A write latch with interrupts off
+=A794 trigger position -> page 1 5Ch/5Dh
+=A79E post-trigger count 0 -> stop now
+
+@A7AE
+| Freezes the capture (2Ch.6, checked by CAP_STORE_*). In MON mode (31h = 0) and in menu 4 the
+| running test is also stopped: 21h.6 (stopped), 22h.6, clear 22h.4 and call 621Eh (SCC off).
+=A7AE freeze capture
+=A7B0 MON mode or menu 4: stop the test
+
+@A7C1
+| Scrolls the capture view used by CAP_RENDER_LCD. Step size R5 = 5 records in hex mode
+| (page 1 53h low nibble = 0) or 16 in character mode. R7 selects the direction: FFh = jump to
+| the oldest record (56h/57h, plus 15h steps), 01h = forward (from 58h/59h), others = backward.
+| The new view start is stored in page 1 5Ah/5Bh; when the end of data is reached (5Ah/5Bh =
+| bank-2 R3/R4) error/beep 01h (8993h) is given. Key repeat handling: page 2 B4h/B5h hold the
+| last keys, 85h = repeat key: one step is done per call, or 15h steps when repeating (?).
+| In: R7 = direction. Out: P1 = page 2.
+=A7C1 page 1 53h low nibble: 0 = hex display
+=A7D0 key repeat detection (page 2 B4h/B5h)
+=A7EA R2 = number of steps (1)
+=A7F4 R7 = FFh: go to the oldest record
+=A808 else continue from 58h/59h
+=A810 at the end already -> beep
+=A82A R7 = 01h: forward, else backward
+
+@A840
+| Called once when a capture is viewed after the test stopped (90FCh). Marks the view as set
+| up (page 1 5Eh = 1). Outside menus 4/5 it sets the view (5Ah/5Bh) and 58h/59h to the current
+| write pointer; if the buffer wrapped (2Ch.5) the oldest record (write pointer + 3) becomes the
+| start 56h/57h. If a trap triggered (2Ch.7) the view is moved back from the trigger position
+| 5Ch/5Dh by 4 (hex) or 15 (char) records, none for PRE, half for CTR, so the trigger is visible.
+| Finally it saves internal RAM 34h-63h (48 bytes) and the flag bytes 20h-2Ch (13 bytes) to
+| page 3 98h.. so the results survive. Out: P1 = page 2.
+=A846 already prepared -> skip
+=A85C view = current write pointer
+=A870 wrapped: oldest record = start
+=A880 triggered? position the view
+=A890 PRE: no offset, CTR: half offset
+=A8B1 step back but not past the write pointer
+=A8C8 save RAM 34h..63h and 20h..2Ch to page 3
+
+@A8E6
+| Renders the capture window into the LCD buffers: line 1 shows slot 1 (odd channel), line 2
+| slot 2 (even channel), starting at the view record 5Ah/5Bh and drawn from right to left.
+| Hex mode (53h low nibble = 0): 5 records per line, two hex digits plus '-' when the slot is
+| empty. Character mode: 16 records per line, the char converted by 1DBDh (code-specific
+| display char, B = 53h); an empty slot shows 09h. If the trigger record (5Ch/5Dh) is visible
+| the cursor (page 2 C1h) is placed on it (line 2 offset +40h). R7/bank-2 R7 (17h) = record
+| counts; R3/R4 = record pointer (bank-2 R3/R4 = 13h/14h used with MOV R0,13h).
+| Out: P1 = page 2, line buffers filled.
+=A8F2 page 1 53h: display mode and code
+=A8FA R7 = records per line: 5 hex / 16 chars
+=A902 R4:R3 = view record pointer
+=A90A line 1 drawn right to left from D2h
+=A913 read status byte of the record
+=A918 F0 = FIGS state of slot 1
+=A91F slot 1 empty?
+=A92C read slot-1 char (offset +1)
+=A93B hex: two digits, then '-'
+=A950 char mode: convert via 1DBDh
+=A959 trigger record visible -> set cursor
+=A97B previous record
+=A983 line 2 from EBh, same for slot 2
+=A999 F0 = FIGS state of slot 2
+=A9B5 slot-2 char at offset +2
+=A9FD cursor on line 2 = offset + 40h
+
+@AA0D
+| Advances a capture record pointer R4:R3 (P1 page byte : offset) by 3. On overflow past page
+| FFh it wraps to the buffer start E8h:00h, or E9h:02h in POLL mode (31h = 3), where page 08h
+| holds other data.
+=AA11 no carry -> done
+=AA14 past the last page -> wrap
+
+@AA26
+| Moves a capture record pointer R4:R3 back by 3; below the buffer start (page E8h, or E9h:02h
+| in POLL mode) it wraps to the last record FFh:FDh.
+=AA2B no borrow -> done
+=AA30 POLL buffer starts at page E9h
+
+@AA40
+| Task 9 (entry in the task table 84A4h): sleeps 2 ticks (TASK_SLEEP-style call 870Bh, the
+| task resumes after it), then sets TXD high again, ending the trap output pulse started by
+| TRAP_TRIGGER, and exits to TASK_DISPATCH without rescheduling.
+=AA40 sleep 2 ticks, resumes here
+=AA45 TXD high: trap pulse ends
+
+@AA4A
+| Prints the trap setting line ("TRAP-..." built by TRAP_SHOW_LINE1) and a newline.
+
+@AA54
+| Task D: LCD refresh. Each run writes one character of the LCD line buffers (page 2 C2h..
+| line 1, DBh.. line 2) to the HD44780, using page 2 C0h as position counter, then reschedules
+| itself (8737h). When C0h reaches 18h (start of line 2) and a status message is queued
+| (page 1 A1h = count, A2h = first code) the 16-char message 8080h + 16*code is shown on line 2
+| instead (pointer kept in page 2 F6h/F7h, 1Fh in the message = substitute char from F8h).
+| Message 1Ah is shown only once per queue (counter BCh). Buffer bytes: 0Fh = end of line,
+| FFh/FEh = cursor/blink control (BFh.0/.7), 20h etc. normal chars, bit 7 set = position byte.
+| After each full refresh: cursor command, blink state BFh, counter BDh/BEh for an inactivity
+| timeout: after 20*256 refreshes without activity (22h.4 clear) it writes 00h to FCFFh (power
+| off (?)) and loops forever. P1.7 low (battery low) queues message 1Ah and beeps (83h).
+=AA54 wait until the LCD is not busy
+=AA5F page 2 C0h = refresh position
+=AA62 bit 7: position byte -> set DDRAM addr
+=AA65 position 18h = start of line 2
+=AA6D status message queued?
+=AA75 message 1Ah: show only once (BCh)
+=AA89 continue with line 2 from the buffer
+=AA91 DDRAM address 40h (line 2)
+=AAA0 show queued message on line 2
+=AAAD message code -> 8080h + 16*code
+=AAC4 one message char per task run
+=AADB 1Fh = placeholder -> char from page 2 F8h
+=AAF2 16 chars written -> done
+=AAF8 position 44h / 32h: end of a refresh pass
+=AB04 restart at position 0, set cursor address
+=AB10 cursor blink state BFh
+=AB29 reschedule after A ticks (8725h)
+=AB33 message 1Ah shown -> remove it, beep
+=AB45 inactivity counter BDh/BEh
+=AB56 20*256 passes idle and 22h.4 clear
+=AB60 write FCFFh: power off (?)
+=AB64 hang until power is gone
+=AB66 P1.7 low = battery low
+=AB6E push message 1Ah in front of the queue
+=AB96 position 00h: send command byte
+=ABA3 normal char: next buffer position
+=ABAB 0Fh = end of line: pad with blank
+=ABBD FFh: cursor/blink off
+=ABC9 FEh: blink marker on
+=ABD5 send the character to F901h
+
+@ABEF
+| Appends status message code A to the message queue in page 1: A1h = number of entries (max
+| 4, further codes are dropped), A2h.. = codes. Also clears page 2 BCh (message 1Ah shown
+| counter) so TASK_LCD_REFRESH shows the new message. Preserves P1. Used as the error signal of
+| many routines (e.g. ERROR_BEEP_AND_RETURN).
+| In: A = message code.
+=ABFA queue full (4) -> drop
+=AC01 store at A2h + count
+=AC0A count + 1
+=AC13 reset the "shown" counter
+
+@AC1C
+| Removes message code A from the status message queue (page 1 A1h count, A2h.. codes) by
+| shifting the following entries down. A = FFh clears the queue (5 bytes A1h-A5h).
+| Preserves P1, B and R7.
+=AC23 FFh: clear the whole queue
+=AC37 search the code in the queue
+=AC48 found: shift the rest down
+=AC51 count - 1
+
+@AC62
+| BERT (mode 1) Tx-empty hook, called through JTBL_833E from the Tx interrupt: returns the next
+| character to transmit in A with C = 0, or C = 1 when transmission must stop. 24h.6 selects the
+| channel (0 = ch B/even, 1 = ch A/odd). At the end of a block (20h.3) it handles timed runs
+| (25h.7: 24-bit countdown 55h-57h, 21h.4 = time over -> 621Eh, stop) or single blocks (24h.2,
+| 7237h/7287h), and when 20h.4 is set (character sync) re-arms CRC/sync: WR0 = C0h (reset Tx
+| underrun/EOM latch), WR10 with bit 2 (?), WR6 = sync char, WR0 80h (reset Tx CRC), and
+| optionally drops RTS (WR5 bit 0 clear) (?). Then it reloads the block counter 50h/51h and
+| sends a sync char (39h) first if needed (23h.5).
+| Normal path: 50h counts the block, then JTBL_AD78 on the pattern type 46h:
+|   0-4 PRBS (63/511/511T/2047/4095): 5..8 shifts of the LFSR 28h/29h with taps 4Ch/4Fh, the
+|       result is aligned to the character length (20h.5-20h.7, 21h.1 = 8 bits);
+|   5 ALT: alternate 4Ch and its complement (55h/AAh); 6/7 FOX/FOXT: chars from page 3 @51h;
+|   8 user: next char of the user message (1BF4h), block end reloads it (1BC4h).
+| The char is also put into the capture buffer (even/odd store routine by 24h.6).
+| In: P1 = page 3 on return.
+=AC65 20h.3: end of block reached
+=AC68 no -> next pattern char
+=AC6B 24h.6 = 0: channel B (even)
+=AC70 25h.7: timed run
+=AC73 24h.2: single block -> 7287h, stop
+=AC7E time counter 55h-57h - 1
+=AC8F expired -> 21h.4
+=AC94 time over: stop SCC, 22h.6, C = 1
+=AC9B 20h.4: character-sync block restart
+=ACA1 WR0 C0h: reset Tx underrun/EOM latch
+=ACAD WR10 (shadow 54h) | 04h
+=ACB4 WR6 = sync character (52h)
+=ACBD 23h.6 clear: also drop RTS (WR5.0) (?)
+=ACD0 same for channel A (odd registers)
+=AD27 block finished: delay counter 3Eh/3Fh = 4
+=AD34 25h.6 (user pattern): reload count 6Eh/6Fh
+=AD5F sync mode: send sync char 39h first
+=AD6F count the char, dispatch on pattern 46h
+=AD8A PRBS: block counter 50h/51h end?
+=AD9D R6 = shifts per char: 5..8 bits
+=ADAB one LFSR step 28h/29h with taps 4Ch/4Fh
+=ADC1 align the new bits for 7/6/5-bit chars
+=ADD5 ALT: alternate 4Ch / ~4Ch
+=ADE8 FOX/FOXT: next text char from page 3 @51h
+=ADF5 user pattern: next char of the message
+=AE07 sync chars 39h/3Ah between blocks
+=AE21 read next user message char (1BF4h)
+=AE28 message end: reopen it (1BC4h)
+=AE3A put the sent char into the capture buffer
+=AE40 channel B -> slot 2
+=AE47 channel A -> slot 1
+
+@AE4F
+| POLL mode (31h = 3) Tx-buffer-empty interrupt of channel B (even). Entered from
+| SCC_VECTOR_TABLE (8249h) with bank 3 selected and context saved. 3Fh holds the channel-B
+| transmit state: bit 0 = sending a message -> 39B7h sends the next char; at message end
+| (C = 1) in non-transparent mode (23h.6 set) the end mark CEh is captured, 24h.5 (message
+| sent) is set, 20h.3 cleared, and for a single-shot run (24h.2) 22h.5 is set and 635Dh is
+| called. Bit 1 (and not bit 7) = still sending the trailer (39B7h, keep bits 2/3). Otherwise
+| the Tx interrupt is acknowledged via 4A7Fh/3A46h (end of transmission). Exits through 566Ch
+| (reset IUS, restore, RETI).
+=AE54 bit 0: message in progress
+=AE57 send next char; C = message end
+=AE5F end mark CEh into the capture buffer
+=AE64 24h.5 = message sent
+=AE6E single shot: stop
+=AE79 bit 1: trailer/pad chars
+=AE8A nothing to send: close the transmitter
+=AE92 reset IUS ch B, RETI
+
+@AE95
+| POLL mode receive-character-available interrupt of channel B (even). Loops while RR0 bit 0
+| (Rx char available) is set. With a protocol decoder active (23h.6 clear) 3B46h returns the
+| char in A/R6 with C = message complete and R7 = status (RR1 bits: 7 = end of frame, 6 =
+| CRC/framing error, 4 = parity error); otherwise the raw data register is read. Every char
+| goes into the capture buffer (slot 2) and, except sync chars 39h/3Ah in sync mode, into the
+| page 0 receive buffer (48h write index, 4Ah count). Errors (parity, CRC) fire the trap if the
+| error trap is armed (2Ch.0), set 21h.3 and count via 470Ah (R0 = 2). At end of frame the
+| receiver is re-armed: WR3 from page 3 50h (enter hunt (?)), then 660Eh.
+=AE97 22h.2 (sync mode): 6605h first
+=AE9D 23h.6: transparent, read RR8 directly
+=AEA0 decode char; C = end of message
+=AEA6 capture and store into page 0 buffer
+=AEB4 R7 bit 7 = no error, bit 6 = CRC error
+=AEBB error trap armed and not yet triggered
+=AEC4 count the error
+=AECD transparent: raw data register
+=AED7 normal char: capture
+=AEDB 3Fh.3: parity check off
+=AEE1 R7 bit 4: parity error -> trap/count
+=AEF5 sync mode: drop sync chars 39h/3Ah
+=AF07 store into page 0 receive buffer
+=AF11 more chars waiting (RR0.0)?
+=AF1A end of frame: rewrite WR3 (page 3 50h)
+=AF28 transparent: capture end mark CEh
+=AF37 reset IUS ch B, RETI
+
+@AF3A
+| POLL mode special-receive-condition interrupt of channel B: reads RR1. Rx overrun (bit 5)
+| stops the test (621Eh, 22h.6, 20h.1 = overrun error) and exits. End of frame (bit 7) sets 3Fh
+| bit 0; with CRC/framing error (bit 6) the error trap is fired (if armed) and counted. Then
+| WR0 = 30h (error reset) and continues with the normal receive handler AE95h.
+=AF3E RR1 bit 5: receiver overrun
+=AF4B bit 7: end of frame (SDLC)
+=AF51 bit 6: CRC/framing error
+=AF64 WR0 30h: error reset, then read the char
+
+@AF6D
+| POLL mode Tx-buffer-empty interrupt of channel A (odd); same logic as SCC_TXE_EVEN_POLL with
+| state byte 3Eh, send routine 3CD5h, close routine 3D64h, single-shot hook 632Eh,
+| capture slot 1.
+| Exits through 567Fh (reset IUS ch A, RETI).
+=AF72 bit 0: message in progress
+=AF7D end mark CEh into the capture buffer
+=AF97 bit 1: trailer chars
+=AFA8 nothing to send: close the transmitter
+=AFB0 reset IUS ch A, RETI
+
+@AFB3
+| POLL mode receive-character-available interrupt of channel A (odd); same as SCC_RX_EVEN_POLL
+| with decoder 3E3Fh, state byte 3Eh, data register FD11h, WR3 shadow page 3 5Dh and capture
+| slot 1. Exits through 567Fh.
+=AFBB transparent: read RR8 directly
+=AFBE decode char; C = end of message
+=AFD2 R7 bit 7/6: end of frame / CRC error
+=AFF9 3Eh.3: parity check off
+=B012 sync mode: drop sync chars 39h/3Ah
+=B02F more chars waiting?
+=B038 end of frame: rewrite WR3 (page 3 5Dh)
+=B055 reset IUS ch A, RETI
+
+@B058
+| POLL mode special-receive-condition interrupt of channel A (RR1 at FD03h): overrun stops the
+| test, end of frame sets 3Eh.0, CRC error fires/counts the error, then WR0 = 30h and the normal
+| receive handler AFB3h.
+=B05C RR1 bit 5: overrun -> stop
+=B069 bit 7: end of frame
+=B082 error reset, continue as Rx
+
+@B092
+| Reads one record of the INPUT- transfer from the input port (9516h returns a char, C = abort).
+| Skips characters until ':' then decodes hex pairs (parity bit stripped) through page 0 37h/38h
+| into page 0 starting at R1 (caller sets R1 = 0): count; count 00h = end record -> EOF flag
+| 35h = FFh; count 10h -> 20 more bytes (address hi/lo, type, 16 data bytes, checksum) at
+| 01h-14h. Out: A = 0 ok, F0h = abort/format error. Expects P1 = page 0.
+=B092 wait for ':'
+=B09C two chars: record length
+=B0B0 length 0 = end record
+=B0BA only 16-byte records are accepted
+=B0BD 20 hex pairs: addr, type, data, checksum
+=B0D8 error/abort
+
+@B0DB
+| Verifies the record checksum: adds the number of 1 bits of the 20 bytes 00h-13h into the
+| accumulator page 0 34h (HEX_CKSUM_ADD) and adds the checksum byte 14h; the sum must be 0.
+| Out: A = 0 (and 34h cleared) if valid.
+=B0DF bit count of each record byte
+=B0E6 + checksum byte must give 0
+
+@B0F1
+| Checks the state at the end record: if the EOF flag (35h) is set and the load pointer is at
+| E8h:00h or 00h:00h (end of the expected range) A = FFh (complete); if EOF is set elsewhere the
+| error flag 36h = FFh is set; without EOF A = 0 (continue).
+=B0F4 no EOF -> A = 0
+=B0F9 load pointer at the range end?
+
+@B111
+| Compares the record address (page 0 01h/02h) with the current load pointer R4:R3 (bank-2
+| registers 13h/14h). Out: A = 0 if equal, FFh if out of sequence.
+
+@B125
+| Stores the 16 data bytes of the record (page 0 04h-13h) into paged XRAM at the load pointer
+| R4:R3 (P1 = R4, R1 = R3 via bank-2 register copies), incrementing it; stops with A = FFh if the
+| pointer wraps to 00h:01h (beyond the RAM). Saves the new pointer (HEX_SET_PTR); A = 0 ok.
+=B12C copy one byte to page R4, offset R3
+=B139 overflow past the last page -> error
+=B148 save the pointer
+
+@B14D
+| Returns the INPUT error flag page 0 36h in A.
+
+@B151
+| Decides how INPUT ended: reads the load pointer page byte (page 0 31h): E1h:00h means
+| nothing was loaded -> A = 0; a page below E8h -> A = 1 (setups/messages area loaded), else 0.
+=B157 nothing loaded (still E1h:00h)?
+=B163 page < E8h?
+
+@B16E
+| INPUT- main loop (entered from 9406h). Initialises page 0 30h.. from HEX_IN_RANGE_DESC (load
+| pointer E1h:00h), then for each record: read (HEX_READ_RECORD), at EOF check completeness
+| (HEX_CHECK_EOF / error flag) -> 94BFh on success; otherwise verify checksum, address and store
+| the data. Any error ends at 945Fh or 948Dh depending on HEX_LOAD_RESULT.
+=B16E load pointer = page E1h offset 00h
+=B17B record loop
+=B182 end record?
+=B18E checksum, address, store data
+=B19F transfer complete
+=B1A2 error: choose the error exit
+
+@B1B9
+| Copies the 6-byte range descriptor @DPTR (load/send pointer and end address) to page 0
+| 30h-35h and sets R0 = 0 (output buffer start). Leaves P1 = page 0.
+
+@B1C6
+| A = page 0 35h (EOF flag / end of range reached); R1 preserved via the bank-2 copy 11h.
+
+@B1CE
+| R4:R3 = transfer pointer from page 0 31h/30h (P1 page byte : offset). R1 preserved.
+
+@B1DA
+| Stores R4:R3 back to page 0 30h/31h. R1 preserved.
+
+@B1E6
+| Builds one OUTPUT record as ASCII at page 0 @R0: ':' + "10" (length) + address (R4 R3 of the
+| transfer pointer) + "00" (type) + 16 data bytes (HEX_FORMAT_DATA16) + checksum. The checksum
+| accumulator 34h sums the number of 1 bits of every encoded byte; the checksum byte is its
+| negation. Clears 34h afterwards.
+=B1E6 ':' and length 10h
+=B1F4 address = transfer pointer page/offset
+=B207 record type 00h
+=B211 16 data bytes
+=B214 checksum = -(bit count sum)
+
+@B220
+| Appends 16 data bytes from the transfer pointer (P1 = R4, offset R3) as hex to @R0, adding
+| each byte's bit count to the checksum and advancing the pointer. When the pointer reaches the
+| end address (page 0 32h/33h) the EOF flag 35h is set to FFh, otherwise cleared.
+=B225 read data byte from page R4
+=B240 end address reached?
+=B24B yes: EOF flag
+
+@B25D
+| Adds the number of 1 bits in A to the checksum accumulator page 0 34h (an unusual checksum:
+| the record "sum" is a bit count, not a byte sum). Out: A = new accumulator, R5/R6 destroyed.
+=B261 count the set bits of A
+
+@B26D
+| A = two's complement of the checksum accumulator 34h (the value making the sum zero).
+
+@B277
+| Writes the end record ':' followed by ten '0' to @R0.
+
+@B284
+| OUTPUT- main (entered from 9651h). Asks 6E2Ah which range to send: one choice uses the
+| descriptor at B1ADh (pages E1h-E1h (?)), the other B1B3h (E1h:00h to E8h:00h, the setups and
+| user messages). Then loops: format a record, print it (6E1Bh), until the EOF flag is set,
+| and finally sends the end record and continues at 96BCh.
+=B286 selection -> which RAM range
+=B293 record loop
+=B2A0 range E1h:00h .. E8h:00h
+=B2B1 end record
+
+@B2BA
+| Timer-1 interrupt every 50 ms. Reloads T1 by adding 16CDh to the running count (keeps the
+| period exact), then decrements the tick divider page 3 6Ch; every 20 ticks (1 s) it either
+| counts an errored second (24h.1 set during that second -> 16-bit counter 7Eh/7Fh, 24h.1
+| cleared) or an error-free/elapsed second (24-bit counter 81h-83h). Saves PSW, P1 and A (in R7
+| of bank 0).
+=B2C5 reload T1 relative to its current value
+=B2D5 page 3 6Ch: 50 ms ticks per second
+=B2DC 20 ticks = 1 s
+=B2DF second had errors -> errored seconds
+=B2E3 24-bit second counter 81h-83h
+=B2FA errored seconds 7Eh/7Fh
+
+@B311
+| Patch trampoline: LJMP 901Fh (jumped to from 904Fh).
+
+@B314
+| Empty task (task table 84A4h slots 4, 5, 6, Eh): jumps to 0006h = TASK_DISPATCH.
+
+@B317
+| Patch trampoline: LJMP 916Dh (from 9047h).
+
+@B31A
+| RET: empty handler in the per-mode tables (TBL_8417/8453/8467/847B/848F and JTBL_833E) for the
+| unused modes 4, 5 and 7.
+
+@B31B
+| Empty per-mode key handler (TBL_83EF/843F for modes 4, 5, 7): back to the key loop 8BA2h.
+
+@B31E
+| Empty mode start (JTBL 8369h/836Ch/8372h for modes 4, 5, 7): continues at 145Dh, the common
+| final step of starting a test.
+
+@B321
+| Trampoline: LJMP 15C1h (from 8393h).
+
+@B324
+| Null SCC interrupt handler for channel B sources that are not used in a mode: jumps to 566Ch
+| (WR0 = 38h reset highest IUS on ch B, restore context, RETI).
+
+@B327
+| Null SCC interrupt handler for channel A: jumps to 567Fh (reset IUS ch A, RETI).
+
+@B32A
+| Stop entry for menus 4/5 in TBL_8403: jumps to the common stop code 90E0h like all other modes.
+
+@B32D
+| Empty hook (RET) called from COLD_INIT_DATA_RAM.
+
+@B32E
+| Empty hook (RET): CAP_INIT jumps here for menus 4/5 (no capture setup).
+
+@B32F
+| Called during initialisation (85BFh): keeps only bit 0 of page 2 ADh (clears the other mode
+| flags) and returns A = R7 = 0.
+
+@B33D
+| Copies 16 bytes from 8B69h (default setup data) to XRAM 70h of the current page. No callers;
+| shares its tail with COPY_DEFAULT_SETUP_40 (?).
+
+@B346
+| Copies 32 bytes from 8B39h (default setup data) to XRAM 40h of the current page.
+| No callers (?).
+
+@B368
+| Trampoline: LJMP 431Dh (from 98DFh).
+
+@B36B
+| Empty hook (RET) called by PRINT_SETUP_LINE_PARAMS for menu 5.
+
+@B4B1
+| Start of a BERT test (mode 1, JTBL_835D). Sets the bits per char 58h (5..8 from 20h.5-20h.7,
+| 21h.1), 25h.7 = timed run (page 2 ADh.0), reads the pattern type (46h = record byte 0Eh low
+| nibble) and block parameters from the setup record (byte 0Fh -> page 3 7Ch, 7Dh = C8h), and
+| for character sync (record byte 0Ch bit 3) copies 3 sync bytes from 7DE0h+3*n to page 3 77h
+| and 55h-57h. Clears the error history 6Ah, sets the history pointer 53h = F8h, 54h = 8 and the
+| page 0 Rx buffer indexes, then dispatches on the pattern via TBL_B529:
+|   0 63: taps 0Ch/00h; 1 511 / 2 511T: 08h/80h; 3 2047: 00h/A0h; 4 4095: 05h/30h - then the
+|     block length per char size (C8h/A7h/8Fh/7Dh chars), counters 71h/72h, 95h/96h, 6Eh/6Fh,
+|     LFSR seeds 28h/29h = 26h/27h = A1h/44h, 23h.1 = PRBS;
+|   5 ALT: 4Ch = 55h; 6 FOX / 7 FOXT: copy the FOX text in the line's code (Baudot B36Ch, 6-bit
+|     B3ABh, ASCII B3EAh/B428h, EBCDIC B463h) to page 3 98h with optional sync prefix (9Ah/99h);
+|   8 user: user message from record byte 0Eh high nibble, counting its length (1BC4h/1BF4h).
+| All paths end at 145Dh (common start).
+=B4B1 27h = 0 (Rx LFSR high byte)
+=B4B4 58h = data bits per char
+=B4C4 page 2 ADh.0: timed run -> 25h.7
+=B4CC record byte 0Fh and 0Eh
+=B4D7 pattern type 0..8 -> 46h
+=B4E2 page 3 7Ch = block length, 7Dh = C8h
+=B4ED byte 0Ch bit 3: character sync
+=B4FF copy 3 sync bytes from 7DE0h table
+=B50B reset error history, Rx buffer indexes
+=B521 dispatch on the pattern type
+=B53B 63 bit PRBS taps
+=B543 511 bit PRBS taps
+=B54B 511T: framed variant (25h.5)
+=B55D 2047 bit PRBS taps
+=B565 4095 bit PRBS taps
+=B56B block length by char size
+=B582 store block length/counters
+=B5B6 511T: sync chars FFh/00h
+=B5CE LFSR seeds Tx 28h/29h, Rx 26h/27h
+=B5E3 ALT pattern 55h/AAh
+=B624 FOX: text length 3Fh/3Eh
+=B63A sync mode: prefix sync chars
+=B69E Baudot text
+=B6A3 6-bit code text
+=B6A8 ASCII text (FOXT variant at B428h)
+=B6BC choose by code: 1 = ASCII, else EBCDIC
+=B6CD copy the text to page 3 98h
+
+@B6E9
+| Checks page 2 A6h (byte 6 of the XMIT setup record) bit 2; if it is clear, 27h (receive LFSR
+| high byte / flag) is set to FFh. Meaning unclear (?). Preserves P1.
+| The code after it (B6FDh-B8D6h) is the rest of BERT_START_INIT (pattern types 7 and 8).
+=B6FD FOXT (7): 54h = 3
+=B713 user pattern: open the user message
+=B744 measure the message (skip sync chars)
+=B796 block length = msg length * repeats
+=B815 user message in sync mode
+=B8C2 store counters, start (145Dh)
+
+@B8D7
+| Task 1: BERT receive comparison, run whenever received chars are pending (page 3 4Ah =
+| count, page 0 @49h = read index). For each char it generates the expected char the same way
+| as the transmitter (PRBS from the Rx LFSR 26h/27h with taps 4Ch/4Fh, ALT 55h/AAh, FOX/FOXT
+| text @4Eh, user pattern via 1BF4h) and XORs it with the received char; the XOR value is the
+| bit-error pattern. Its bit count (NIBBLE_BITCOUNT_TBL) is added to the 32-bit bit-error counter
+| 5Dh-60h, 58h (bits per char) to the bits-received counter 59h-5Ch, 24h.1 marks an errored
+| second for ISR_TIMER1_50MS, 21h.3 an errored block. Blocks (4Bh/4Ch char counter, reload
+| from 71h/72h) increment the 24-bit block counter 8Eh-90h and, if errored, the block-error
+| counter 91h-93h. The last 8 error patterns are kept in page 3 F8h-FFh (53h). If 8 consecutive
+| chars are wrong the receiver is declared out of sync (21h.2 cleared, sync-loss counter 8Ch,
+| latch bits 3/4 = sync LED (?), trap condition 2Ch.3) and resynchronised: Rx disabled/flushed/
+| re-enabled (WR3 bit 0) and the pattern restarted via JTBL_BC96. The error trap (2Ch.0) fires
+| TRAP_TRIGGER. Ends via TASK_DISPATCH when no chars remain; on timed-run end (21h.4) stops.
+=B8DA chars pending in the Rx buffer?
+=B8E1 FOX/FOXT: expected char from the text
+=B8E9 FOXT in sync mode: compare and count
+=B902 ALT: pick 55h or AAh, whichever is closer
+=B93E next char: count down
+=B942 23h.1: PRBS pattern
+=B948 25h.6: user pattern
+=B94E PRBS: step the Rx LFSR 26h/27h 5..8 times
+=BA10 XOR with the received char = errors
+=BA1A 511T framed: handle the frame bit
+=BA21 store the error pattern in the history
+=BA29 21h.2: in sync -> count errors
+=BA40 count bit errors (popcount)
+=BA46 24h.1: errored second
+=BA67 errored block; trap on error
+=BA72 bits received += bits per char
+=BA87 block complete?
+=BA8F block counter 8Eh-90h
+=BAA2 errored block -> counter 91h-93h
+=BABB more chars? else back to the dispatcher
+=BAC9 XOR expected/received
+=BAD3 error pattern into history F8h-FFh
+=BAE5 not in sync: zero error -> sync check
+=BB78 synchronised: start counting (TR1 on)
+=BBAD resync: flush and re-arm the receiver
+=BBC1 channel B: WR3 Rx off, flush RR8
+=BBE4 channel A: same with odd registers
+=BC02 restart the pattern generator by type
+=BC0B user pattern: compare with message chars
+
+@BCA6
+| Entry 8 of JTBL_BC96 (user pattern) placed directly after the table: on resync the user
+| message (page 2 1Eh high nibble) is reopened (1BC4h at page 1 BEh), timer 1 stopped
+| (24h.0 = counting off) and processing continues at BEB0h. The code after it (BCC1h-C00Ah) is
+| the rest of TASK_BERT_RX_COMPARE (pattern restart, sync loss, counters).
+=BCB4 reopen the user message
+=BCBA stop error-second timing until resync
+=BD84 in sync: error char
+=BD87 good char resets the error run (54h = 8)
+=BD98 8 bad chars in a row -> sync lost
+=BD9B sync LED off (latch bits 3/4) (?)
+=BDA7 sync-loss counter page 3 8Ch
+=BDB8 remove the bits of the 7 bad chars
+=BDF2 count errors of the history byte
+=BE19 bits received
+=BE2E block accounting
+=BEB0 end-of-block / resync checks
+=BEEA sync acquired: count the history
+=BF3E all chars done?
+=BF58 timed run over: stop
+=BF68 final: count remaining history
+
+@C00B
+| KEY CLICK setup screen (from TBL_8E90): one field ON/OFF stored in page 2 AEh bit 5, edited
+| with FIELD_EDIT_HANDLER (descriptor C038h). The code after the call is the continuation; the
+| exit code R1 is dispatched via TBL_C02E: [4] enters the service diagnostics (C052h).
+=C011 current value AEh.5 -> A bit 0
+=C01C edit; resumes with A = choice
+=C01F store the choice in AEh.5
+=C027 dispatch on the field exit code
+
+@C052
+| Enters the service diagnostics menu: clears both line buffers, B0h = 1, item index page 2
+| FAh = 0 and shows the first item name (MASTER RESET) on line 1.
+=C058 B0h = 1 (display mode)
+=C05E item index FAh = 0
+=C062 name index 20h + item
+
+@C067
+| Diagnostics menu key loop: yields to the key loop, then looks the key up in the list at
+| C07Fh (02h, 07h, 06h, 0Ah, FFh end) and dispatches its position via DIAG_MENU_KEY_TBL: exit,
+| next item, previous item, run item. Unknown keys are ignored.
+=C067 continuation: A = key
+=C071 search the key list
+=C084 dispatch on the list position
+
+@C093
+| Next diagnostics item: FAh + 1 and show its name; after the last item (6) leaves the menu
+| (MENU_RETURN_TO_MODE). Also the common return point after an aborted test.
+=C096 last item -> leave
+
+@C09F
+| Previous diagnostics item: FAh - 1 and show its name; at item 0 leaves the menu.
+=C0A8 show name 20h + item, clear line 2
+
+@C0B3
+| Runs the selected diagnostics item FAh through TBL_C0BC: 0 MASTER RESET, 1 INTERFACE,
+| 2 SPECIAL, 3 DISPLAY, 4 KEYBOARD, 5 ROM, 6 RAM.
+
+@C0CA
+| MASTER RESET: asks "ARE YOU SURE?" (RUN = yes). Then, with interrupts off, clears page 1
+| 54h/55h (validity marker of the battery-backed data (?)), PSW = 0 and jumps to MAIN_INIT,
+| which re-initialises setups and results. Also the exit of a passed RAM test (C0D2h).
+=C0D0 aborted -> next item
+=C0D2 clear the RAM validity marker (?)
+=C0DF restart
+
+@C0E2
+| INTERFACE test (needs no patch plug: "REMOVE ALL PATCH"). Shows "INTERFACE"/"RUNNING", sets
+| the latch to 83h, programs the BRG (60F4h, R3/R4 = 2580h (?)), resets the SCC (WR9 = C0h) and
+| initialises both channels (DIAG_SCC_INIT). It then toggles DTR/RTS (WR5 EAh / 68h) 20 times,
+| switches lines through the latch (bits 0-2) and the clock source (WR11 14h/15h), and checks
+| RR0 of both channels (28h/29h: bit 3 DCD, bit 4 sync/hunt, bit 5 CTS) and P1.6 after each step.
+| A wrong lead shows its name (DSR, DTR, CD, RTS, CTS, RD/RC, TD/TC, XTC) with "FAILED"; the user
+| continues with RUN or aborts. At the end WR9 reset again, latch bits 3-6 are stepped one by
+| one (LEDs), latch = 83h, "INTERFACE COMPLETED".
+=C0F5 latch 83h: default outputs
+=C0FB BRG time constant (60F4h)
+=C102 WR0 03h on ch B (null cmd, ptr 3) (?)
+=C108 WR9 C0h: force hardware reset
+=C10E program both channels
+=C113 latch F8h: all lead drivers on (?)
+=C119 20 x toggle WR5: EAh (DTR,8bit,TxEn,RTS)/68h
+=C129 Rx/Tx off, P1.6 = 1
+=C12E latch 83h, read RR0 of both channels
+=C131 P1.6 must follow -> else DSR failed
+=C13E RR0 ch B bit 5 (CTS) must be 0
+=C14B unexpected DCD/sync -> skip lead tests
+=C15D WR11 14h: Tx/Rx clock from TRxC (?)
+=C16B latch bit 1 off -> check P1.6 / RR0
+=C185 WR5 60h ch B, 62h ch A (RTS on ch A)
+=C1A6 latch bit 0 off
+=C1C4 RTS on ch B only
+=C1E4 DTR (bit 7) on ch A
+=C205 WR11 15h: back to BRG clock
+=C20D latch bits 0/1 off: loopback data test
+=C216 check each lead after the loopback
+=C263 latch bit 2: external clock check (XTC)
+=C27E WR9 C0h: reset SCC again
+=C284 step latch bits 3..6 (LEDs)
+=C29C latch 83h, shadow 2Dh
+=C2A1 "INTERFACE" / "COMPLETED"
+
+@C2B0
+| Writes 83h | B to the output latch (one LED/lead bit on) and waits 5 delays.
+
+@C2BC
+| Writes A to the latch (shadow 2Dh), switches on Tx (WR5 68h = Tx 8 bits + TxEn) and the
+| receivers (WR3 D1h = Rx 8 bits, enter hunt, RxEn) on both channels, reads RR0 of both into
+| 28h/29h and falls into DIAG_SCC_LEADS_OFF.
+=C2C2 WR5 68h: Tx 8 bits, TxEn
+=C2C9 WR3 D1h: Rx 8 bits, hunt, RxEn
+=C2D3 read RR0 of both channels
+
+@C2D6
+| Switches both SCC channels quiet: WR3 = C0h (Rx 8 bits, disabled), WR5 = 60h (Tx 8 bits,
+| TxEn/RTS/DTR off), and sets P1.6.
+
+@C2E9
+| Writes A to WR5 of both channels (FD0Ah, FD0Bh), then DIAG_DELAY.
+
+@C2F3
+| Writes A to the output latch and its shadow 2Dh, then falls into DIAG_READ_RR0_BOTH.
+
+@C2F9
+| Waits (DIAG_DELAY) and reads RR0 of channel B into 28h and of channel A into 29h; these are
+| then tested bitwise (28h.3/29h.3 = DCD, 28h.4/29h.4 = sync/hunt, 28h.5/29h.5 = CTS).
+=C2FC RR0 ch B -> 28h
+=C303 RR0 ch A -> 29h
+
+@C307
+| Programs both SCC channels from DIAG_SCC_INIT_TBL (C357h): WR4 = 00h, WR1/WR2/WR3 = 00h/00h/
+| C0h (no interrupts, Rx off), WR5/WR6/WR7 = 60h/55h/55h, WR10/WR11 = 00h/15h (Tx clock = BRG,
+| TRxC output), WR12/WR13 = R7/R6 (BRG time constant from 60F4h), WR14/WR15 = 83h/00h (DPLL
+| command 100 = enter search mode (?), BRG source PCLK, BRG enable).
+=C30C WR4
+=C315 WR1, WR2, WR3
+=C31E WR5, WR6, WR7
+=C327 WR10, WR11
+=C32D WR12/WR13 time constant, both channels
+=C33A WR14, WR15
+
+@C341
+| Writes B consecutive table bytes C357h[R0..] to consecutive SCC registers starting at DPTR,
+| each byte to the even (ch B) and odd (ch A) register. In: DPTR = FD00h + 2*reg, R0 = table
+| index, B = count. Out: DPTR, R0 advanced.
+=C345 table byte R0
+=C34E even register, then odd register
+
+@C362
+| SPECIAL test with the patch plug: for each lead the user patches it to +V or -V and confirms
+| that the lead LED turns red or green (DTR, DSR, SQ, RI, MK). Then E1/E2 to -V/+V are checked
+| on the T1/T0 port pins, Pn25 on RXD, and Pn11 to E1 by driving TXD and reading T1. Each step
+| shows PASSED/FAILED and waits for RUN (abort -> next menu item). Ends with "SPECIAL" and the
+| COMPLETED message.
+=C362 lead LED tests: user confirms the colour
+=C3B5 E1 to -V: T1 must be high
+=C3CB E1 to +V: T1 must be low
+=C3E1 E2 to +V: T0 must be low
+=C3F7 E2 to -V: T0 must be high
+=C40D Pn25 to -V: RXD high
+=C423 Pn25 to +V: RXD low
+=C439 Pn11 to E1: TXD drives T1
+=C441 TXD low -> T1 must be low
+=C449 TXD high -> T1 must be high
+
+@C46A
+| Shows the string @DPTR on line 1 and "FAILED" on line 2 and waits for RUN/abort
+| (DIAG_PROMPT_WAIT_KEY). Out: A = 0 abort, else continue.
+
+@C472
+| Shows the string @DPTR on line 1 and "READY? HIT RUN" on line 2, waits. Out: A = 0 abort.
+
+@C47A
+| Shows the string @DPTR on line 1 and "LED TURN RED?" on line 2, waits. Out: A = 0 abort.
+
+@C482
+| Shows the string @DPTR on line 1 and "LED TURN GREEN?" on line 2, waits. Out: A = 0 abort.
+
+@C488
+| Shows the string @DPTR in the line-2 buffer and waits for a key (YIELD_TO_KEY_LOOP, the code
+| after it is the continuation): key 02h returns A = 0 (abort/no), key 0Ah (RUN) returns A = 8;
+| other keys are ignored.
+=C48B continuation: A = key
+=C48F key 02h -> A = 0
+=C493 key 0Ah -> A = 8
+
+@C497
+| DISPLAY test: with interrupts off writes directly to the HD44780: clear (01h), entry mode
+| (06h), then fills line 1/line 2 with the characters 30h.. (16 each, delayed), the 8 custom
+| glyphs (CGRAM codes 00h-07h written from C0h), again with characters, and finally lines of
+| FFh (all dots) on both lines. Ends with the COMPLETED message.
+=C497 LCD clear
+=C49E first char 30h
+=C4A0 entry mode: increment
+=C4A7 line 1: 16 incrementing chars
+=C4AC cmd 07h: entry mode with display shift (?)
+=C4E1 all-dots char FFh on both lines
+
+@C4FF
+| Writes A to the LCD instruction register F900h and waits until the LCD is not busy.
+
+@C507
+| Writes A to the LCD data register F901h and waits for not busy; DPTR preserved.
+
+@C517
+| Sends LCD command A, then writes R1 characters R0, R0+1, ... with a DIAG_DELAY before each,
+| so the characters appear one by one. R0 is advanced.
+=C51A delay, then the next char
+
+@C525
+| Sends LCD command A, then writes R1 copies of the character R0, each after a DIAG_DELAY.
+
+@C532
+| Polls the LCD status register F902h until the busy flag (bit 7) is clear.
+
+@C53A
+| Writes the 00h-terminated code string @DPTR directly to LCD line 1 (DDRAM 80h), padding with
+| blanks to 16 characters. Used where the line buffers/refresh task are not running.
+
+@C53E
+| Entry of DIAG_LCD_PUT_LINE1 for line 2 (DDRAM C0h); the shared copy/pad loop follows here.
+=C540 set the DDRAM address
+=C54D copy until 00h or 16 chars
+=C558 pad with blanks
+
+@C560
+| Writes the 00h-terminated string in internal RAM @20h (built by DIAG_FORMAT_RAM_ERROR)
+| directly to LCD line 2, padded to 16 chars.
+=C569 copy internal RAM chars until 00h
+
+@C575
+| Shows "RUNNING" directly on LCD line 2, then waits 5 delays (falls through).
+
+@C578
+| DIAG_LCD_PUT_LINE2 with the string @DPTR, then falls into DIAG_DELAY_5.
+
+@C57B
+| Waits 5 x DIAG_DELAY.
+
+@C583
+| Shows a key/item name in the line-1 buffer. A indexes the table C703h: a byte without bit 7
+| is a single character (keys 0-9, A-F, ...), a byte with bit 7 is an index into the name
+| pointer table C72Ah (ENTER, CLEAR, INSERT ERROR, XMIT, BERT, POLL, ECHO, MON, HALT, RUN, and
+| the menu items MASTER RESET .. RAM at indexes 20h-26h). In: A = key code / 20h + item.
+
+@C58C
+| Same as DIAG_SHOW_NAME_LINE1 for the line-2 buffer (used by the keyboard test); the
+| shared lookup code follows here.
+=C593 look up char or name index
+=C599 bit 7: copy the named string
+=C59C single character
+
+@C5B3
+| Clears the line-1 buffer and copies the 00h-terminated string @DPTR into it (DPTR kept on
+| the stack across DISPBUF1_CLEAR).
+
+@C5BE
+| Clears the line-2 buffer and copies the 00h-terminated string @DPTR into it.
+
+@C5CF
+| KEYBOARD test: B0h = 5, "HIT A KEY" on line 2; every key pressed is shown by name on line 2
+| until the HALT key (1Eh) ends the test with "HALT" and COMPLETED.
+=C5DB continuation: A = key
+=C5E5 HALT ends the test
+
+@C5FA
+| RAM test: asks "ARE YOU SURE?" (contents are destroyed). With interrupts off and SP = 08h it
+| writes an incrementing pattern 55h, 56h, ... to internal RAM 20h-7Fh and verifies it, then
+| fills every XRAM page E0h-FFh (P1 pages 0-1Fh) with an incrementing pattern starting at
+| 10h*page+10h and verifies all pages. On success "RAM"/"PASSED" and a master reset (C0D2h);
+| on an error "CPU RAM failed" or "EXT RAM failed" with "@ppoo W=xx R=xx" on line 2, then halts.
+=C607 stack below the tested area
+=C60D internal RAM 20h..7Fh: write pattern
+=C61E verify
+=C631 XRAM pages E0h..FFh: write pattern
+=C652 verify all pages
+=C677 passed -> master reset
+=C686 R2 = read, R3 = expected value
+=C692 stop here forever
+
+@C695
+| Formats the RAM error for display in internal RAM 20h: "@" + page (R1 & 1Fh) + offset R0 as
+| hex, " W=" + expected value R3, " R=" + read value R2, " ", 00h end.
+
+@C6CE
+| Writes A as two hex characters to internal RAM @R1 (R1 += 2); R6/R7 destroyed.
+
+@C6D8
+| Converts the low nibble of A to a hex character ('0'-'9', 'A'-'F') at internal RAM @R1, R1+1.
+
+@C6E8
+| ROM test: shows "RUNNING" and then "PASSED" without checking anything (no checksum is
+| computed), and returns to the diagnostics menu loop.
+
+@C6F6
+| Busy-wait delay: 255 x 255 inner loops (about 0.1 s (?)). Destroys A and B.
+
+@FFFF
+| Not code: the erased EPROM byte FFh. LCALL FFFFh executes MOV R7,A and the PC wraps to 0000h,
+| which restarts the firmware (deliberate software reset).

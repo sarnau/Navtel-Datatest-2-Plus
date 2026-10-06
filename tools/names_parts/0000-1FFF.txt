@@ -1,0 +1,152 @@
+# ===== 0000-1FFF =====
+# Conventions found here: menu 3 = POLL simulator. Poll setup record = page 2 30h-3Fh
+# (3Eh: bit7 SLAVE, bit6 detailed result view, bits0-4 number of stations-1; 3Fh: T.O.-1;
+# 3Ch low nibble: bit3 timed run, bits0-2 run length exponent 10e n),
+# extra poll data in page 3: 00/01 slave ID, 02+2n station IDs, 42h POLL(lo)/ACK(hi) msg,
+# 43h IF-T.O.(lo)/IF-ComErr(hi) msg, 44h+n condition n (IF usr hi / TX usr lo), 4Bh&7 #conditions-1,
+# 4Ch RxTxDELAY. Poll results in page 8 (8 bytes per station).
+# User messages: page 1 00h-1Fh = 16 x (start,end) pointers (pairs share: end(n)=start(n+1)),
+# 20h/21h = buffer end (FFE7h = full), 22h+n repeat count, 42h+n code type, 52h current msg.
+# SCC shadows in page 3: 4Dh-59h even channel (WR4, WR1-3, WR5-7, WR10-15), 5Ah-66h odd channel.
+
+# --- boot / LCD helper ---
+01A9  LCD_WRITE16_CODE         ; write 16 chars from code @DPTR to the LCD data register (busy-wait each)
+
+# --- POLL simulator setup menu (menu 3) ---
+01DF  POLL_MENU_KEY_ENTRY      ; key after entering POLL menu: 87h -> first field, 86h -> last field (RxTxDELAY), else error beep
+01E8  POLL_MENU_ENTER          ; POLL key handler (TBL_843F/8E90): MENU_GOTO 3, then field dispatch
+01F0  POLL_FLD_MASTER_SLAVE    ; field MASTER/SLAVE (option editor), stores bit 7 of setup byte 3Eh
+0224  POLL_FLD_POLL_MSG        ; field "POLL MSG = USER x" (hex digit -> page3 42h low nibble)
+0251  POLL_SHOW_POLL_MSG       ; build line 2 "POLL MSG = USER x" from page3 42h low nibble
+026E  POLL_NEXT_AFTER_POLL_MSG ; next field after POLL MSG: slave -> ACK MSG, master -> #OF CONDITIONS
+0286  POLL_FLD_NUM_CONDITIONS  ; field "#OF CONDITIONS=n" (1..7 -> page3 4Bh bits0-2)
+02B9  POLL_SHOW_NUM_CONDITIONS ; build line 2 "#OF CONDITIONS=n" from page3 4Bh&7 +1
+02E3  POLL_FLD_CONDITIONS      ; condition list editor "n. IF usr x TX usr y" (index in page2 FAh)
+0304  POLL_SHOW_CONDITION      ; fill condition FAh into line 2: number, IF msg (hi) and TX msg (lo) of page3 44h+n
+0336  POLL_STORE_CONDITION     ; parse the two edited hex digits and store them to page3 44h+FAh
+035C  POLL_COND_PREV           ; key: previous condition (FAh--), redisplay
+03AD  POLL_COND_NEXT           ; key: next condition (FAh++ up to count), redisplay
+03DA  POLL_FLD_ACK_MSG         ; field "ACK  MSG = USER x" (slave; page3 42h high nibble)
+040B  POLL_SHOW_ACK_MSG        ; build line 2 "ACK  MSG = USER x" from page3 42h high nibble
+0429  POLL_NEXT_AFTER_ACK_MSG  ; next field after ACK MSG: slave -> SLAVE ID, master -> #OF CONDITIONS
+0441  POLL_FLD_SLAVE_ID        ; field "SLAVE ID = xx-xx" (two hex bytes -> page3 00h/01h)
+0464  POLL_SHOW_SLAVE_ID       ; build line 2 "SLAVE ID = xx-xx" from page3 00h/01h
+0488  POLL_FLD_NUM_STATIONS    ; field "NUMBER OF STN=nn" (1..32 -> setup byte 3Eh bits0-4)
+04C2  POLL_SHOW_NUM_STATIONS   ; build line 2 "NUMBER OF STN=nn" from 3Eh&1Fh +1
+04DD  POLL_NUM_STATIONS_BAD    ; invalid station count -> error beep (LJMP 8E5E)
+04E0  POLL_STN_PREV_TO_COND    ; key 'prev' on NUMBER OF STN: go to last condition entry
+04FF  POLL_FLD_STATION_IDS     ; station ID list editor, starts with station 0 (FAh)
+0505  POLL_STATION_ID_EDIT     ; show/edit "STN nn ID = xx-xx" for station FAh, store via HEX2_TO_PAGE3
+0534  POLL_SHOW_STATION_ID     ; build line 2 "STN nn ID = xx-xx" for station FAh (page3 02h+2n)
+0563  POLL_STATION_NEXT        ; key: next station (FAh++ up to count), redisplay
+058B  POLL_STATION_PREV        ; key: previous station (FAh--), redisplay
+05A4  POLL_FLD_TIMEOUT         ; field "T.O.=nnn x(100mS)" (1..255 -> setup byte 3Fh = value-1)
+05CC  POLL_SHOW_TIMEOUT        ; build line 2 "T.O.=nnn x(100mS)" from 3Fh+1
+05DF  POLL_TIMEOUT_BAD         ; invalid T.O. value -> error beep (LJMP 8E5E)
+05E2  POLL_TO_PREV_TO_STATION  ; key 'prev' on T.O.: go to last station entry
+05FB  POLL_FLD_RUN_LENGTH      ; field run length "CONTINUOUS" / "10e n" (setup byte 3Ch low nibble)
+0673  POLL_RUNLEN_SET_TIMED    ; run-length key: switch from CONTINUOUS to timed (set bit 3) and redisplay
+0693  POLL_STORE_RUN_LENGTH    ; store page2 FAh low nibble into setup byte 3Ch low nibble
+06BB  POLL_FLD_IF_TIMEOUT      ; field "IF T.O. TX usr x" (page3 43h low nibble)
+06E8  POLL_SHOW_IF_TIMEOUT     ; build line 2 "IF T.O. TX usr x" from page3 43h low nibble
+0728  POLL_FLD_IF_COMERR       ; field "IF ComEr Tx usr x" (page3 43h high nibble)
+0756  POLL_SHOW_IF_COMERR      ; build line 2 "IF ComEr Tx usr x" from page3 43h high nibble
+0797  POLL_FLD_RXTX_DELAY      ; field "RxTxDELAY=nnn mS" (0..255 -> page3 4Ch)
+07C2  POLL_SHOW_RXTX_DELAY     ; build line 2 "RxTxDELAY=nnn mS" from page3 4Ch
+07DD  POLL_DELAY_PREV          ; key 'prev' on RxTxDELAY: master -> run length, slave -> SLAVE ID
+080A  HEX2_TO_PAGE3            ; two hex ASCII chars @R0 (R0+=2) -> one byte stored at page3 @R1 (R1++)
+0822  PAGE3_TO_HEX2            ; byte at page3 @R1 -> two hex ASCII chars @R0 (R1++, R0+=2)
+082D  POLL_HEADER_RESET        ; menu-3 init (TBL_8467): reset cursor and build the POLL header line
+0830  POLL_HEADER_BUILD        ; line 1 "POLL-MASTER nn" (station count) or "POLL-SLAVE xx-xx" (slave ID)
+
+# --- POLL run: validation, result display, printing ---
+0957  POLL_SETUP_VALIDATE      ; pre-run check (TBL_8417): all referenced user msgs defined, a condition must match the POLL msg (else error 0Eh); 22h.5 = slave
+09BD  POLL_CHECK_MSG_DEFINED   ; user msg (A&0Fh) must be non-empty, else drop caller and show "USER:x UNDEFINED"
+09CF  POLL_RESULTS_LOOP        ; results screen (TBL_83EF): show current result page, wait for key, dispatch (table 09DDh)
+09F3  POLL_KEY_CLEAR_RESULTS   ; results key: clear poll counters and redisplay
+09F8  POLL_KEY_NEXT_PAGE       ; results key: next result page (or scroll data view on the data page)
+0A21  POLL_KEY_PREV_PAGE       ; results key: previous result page (or scroll data view back)
+0A4A  POLL_KEY_DETAIL_FWD       ; results key: set detailed station view (3Eh.6) and scroll the capture view forward (CAP_VIEW_SCROLL R7=1)
+0A55  POLL_KEY_DETAIL_HOME      ; results key: clear detailed station view (3Eh.6) and move the capture view to the start (CAP_VIEW_SCROLL R7=FFh)
+0A5C  POLL_CLEAR_RESULTS       ; clear page 8 (poll counters, 256 bytes) and reset lead/timer state (78C0h)
+0A6A  POLL_RESULT_PAGE_DEC     ; decrement result page index (page2 ABh; master: bits0-5 wrap at stations+3, slave: bits6-7)
+0AA3  POLL_RESULT_PAGE_INC     ; increment result page index (page2 ABh, wrap)
+0AD1  POLL_DETAIL_CLR          ; clear setup byte 3Eh bit 6 (short station view)
+0AD9  POLL_DETAIL_SET          ; set setup byte 3Eh bit 6 (detailed station view)
+0AE1  POLL_SLAVE_PAGE_GET      ; A = page2 ABh >> 6 (slave result page 0..3)
+0AEA  POLL_RESULTS_SHOW        ; build result page: menu/alt screen, data view (A8E6) or per-station / slave counters
+0AFC  POLL_SHOW_SLAVE_COUNTS   ; line 2 "RX=nnnnn C=nnnnn" from page 8 words 00h/02h (slave)
+0B3F  POLL_SHOW_STN_DETAIL     ; station R7 detail: "POLL-nn-UM=" / "C=nnnnn TO=" lines with page-8 counters
+0B9D  POLL_SHOW_STN_SUMMARY    ; station R7 summary: "GD=nnnnn B=nnnnn" (B = sum of 3 error counters)
+0C00  PAGE8_WORD_TO_DEC5       ; 16-bit word at page 8 @DPTR (little-endian) -> 5 decimal digits @R0
+0C43  PRINT_POLL_SETUP         ; print the poll simulator setup (TBL_847B): mode, msgs, conditions, stations, T.O., run length, delay, line setup
+0D5F  PRINT_POLL_RESULTS       ; print poll results (TBL_848F): slave counters or "STATION  ID = nn" lines per station
+0DCD  PRINT_DEC2               ; print A (0..99) as two decimal digits
+0DDE  PRINT_HEX_NIBBLE         ; print hex digit for A (0..15)
+0DE4  PRINT_HEX_BYTE           ; print A as two hex digits (?)
+
+# --- line setup -> protocol flags / SCC register shadows, SCC programming ---
+0E04  SETUP_APPLY_LINE_CONFIG  ; decode current setup record into flags 20h-25h, char mask 40h/41h, SCC shadows (page 3), sync chars, mode hook (835D), then SCC init
+0F84  CFG_CODE_5LEVEL          ; code-level case 5 bit: 20h.5, mask 1Fh, WR3/WR5 bits/char shadows
+0F97  CFG_CODE_6LEVEL          ; code-level case 6 bit: 20h.6, mask 3Fh
+0FAA  CFG_CODE_7LEVEL          ; code-level case 7 bit: 20h.7, 24h.4, mask 7Fh
+0FBF  CFG_CODE_8LEVEL          ; code-level case 8 bit: 21h.1, mask FFh
+145D  SCC_LOAD_FROM_SHADOWS    ; program both SCC channels (WR4, WR1-3, WR5-7, WR10-15) from page 3 shadows (twice), WR14, then per-mode hook (JTBL_837E)
+14D6  SCC_POSTINIT_POLL        ; mode 3 (poll) post-init: set 2Fh.3, continue with lead setup
+14DB  SCC_POSTINIT_BERT        ; mode 1 (BERT) post-init: optionally AAh fill chars, set 2Fh.7, continue with lead setup
+14F2  LEADS_INIT_AND_START     ; set DTE/DCE latch bits (24h.6), raise RTS/DTR per mode/role, then enable SCC MIE
+15C1  SCC_ENABLE_MIE_RUN       ; WR9 = 19h (master interrupt enable), set running flag 22h.4
+15CA  BERT_SETUP_NORMALIZE     ; BERT: pattern < 6 -> PRBS flag 23h.0; 511T/FOXT force line settings; set sync (22h.2)/BOP (23h.6) flags
+
+# --- USER message definition (USER key) ---
+163A  USER_MENU_ENTER          ; USER key handler: load msg 52h, show "USER-n-lll-..." + "BUF REMAINS=", wait key
+1657  USER_FLD_MSG_NUMBER      ; field "MESSAGE NUMBER=x" (hex digit -> page1 52h)
+1690  USER_STORE_MSG_NUMBER    ; store edited hex digit (page2 ECh) as current message number page1 52h
+169E  USER_EDIT_LOAD_PTRS      ; load msg start/end into editor vars page1 F4h-FBh (end, start, cursor, window)
+16D6  USER_EDIT_CALC_SHOWN     ; page1 FCh = min(5, end - window start): bytes shown on line 2
+1713  USER_FLD_MSG_CODE        ; field: code type of the message (page1 42h+n, via 9B06 option editor)
+1771  USER_EDIT_START          ; hex byte editor of the message (entered from DEFINE KEY)
+1777  USER_EDIT_REFRESH        ; redraw editor: up to 5 bytes as hex on line 2, header on line 1, wait key
+17C7  USER_EDIT_CURSOR_LEFT    ; editor key: commit, move cursor back one byte (scroll window)
+180F  USER_EDIT_CURSOR_RIGHT   ; editor key: commit, move cursor forward one byte (scroll window)
+1844  USER_EDIT_COMMIT_RUN           ; editor key: commit edited line and leave the menu
+184A  USER_EDIT_INSERT_BYTE    ; editor key: commit, insert a byte at the cursor (error if buffer full)
+1866  USER_EDIT_DELETE_BYTE    ; editor key: delete the byte at the cursor (error at end of message)
+1889  USER_EDIT_TO_DEFINE      ; editor key: commit, clear ADDR mode, go to DEFINE field
+1894  USER_EDIT_TO_REPEAT      ; editor key: commit; ADDR mode -> back to menu top, else REPEAT field
+18A5  USER_EDIT_SET_CURSOR     ; set LCD/field cursor (page2 B1h/C1h) from cursor - window start
+18CE  USER_EDIT_COMMIT_LINE    ; parse up to 5 hex pairs from line 2 into the message, inserting/deleting bytes as needed
+1952  USER_MSG_INSERT_BYTE     ; open a gap at R2:R0 in the message buffer, adjust following msg pointers; C=1 if full; C=1 also when the message is already longer than 998 bytes
+19E9  USER_MSG_DELETE_BYTE     ; remove byte at R2:R0 from the message buffer, adjust following msg pointers
+1A92  USER_FLD_DEFINE          ; field "DEFINE KEY / TD / RD" (option editor)
+1AB4  USER_DEFINE_SELECTED     ; DEFINE choice: KEY -> hex editor; TD/RD -> append captured TD/RD bytes from data buffer to message
+1B4A  USER_FLD_REPEAT          ; field "REPEAT: n TIMES" (page1 22h+n)
+1BC4  USER_MSG_GET_DESC        ; copy msg A descriptor to @R0: start ptr, end ptr, repeat count, msg number (6 bytes)
+1BF4  USER_MSG_NEXT_BYTE       ; fetch next byte via descriptor @R0 into A; C=1 at message end (repeat count reloads start)
+1C52  USER_MSG_LENGTH          ; A = message number -> length (A = high, B = low) = end - start
+1C7C  USER_HEADER_BUILD        ; line 1 "USER-n-lll-" + first chars as display text, or "ADDR=xx:yy" in ADDR mode
+1D97  USER_SHOW_BUF_REMAINS    ; line 2 "BUF REMAINS=nnnn" (E7FFh - buffer end)
+1DBD  CODE_TO_DISPLAY_CHAR_BOP ; as CODE_TO_DISPLAY_CHAR, but in BOP mode (23h.6) CEh is returned unchanged
+1DC4  CODE_TO_DISPLAY_CHAR     ; translate char A of code B (1 ASCII,2 EBCDIC,3 EBCD,4 Baudot with shift F0, else user table msg B>>4) to display char
+
+# --- SCC interrupt handlers ---
+1E32  ISR_SCC_TX_EVEN_BERT         ; SCC Tx-empty handler for mode 1 (BERT): next PRBS/pattern char (LFSR 28h/29h) or buffer char -> WR8 even ch, RETI
+
+# --- data mis-decoded as code ---
+DATA  0278  0286  POLL_KEYTBL_POLL_MSG    ; key dispatch table of field POLL MSG (7 words)
+DATA  0433  0441  POLL_KEYTBL_ACK_MSG     ; key dispatch table of field ACK MSG (7 words)
+DATA  047A  0488  POLL_KEYTBL_SLAVE_ID    ; key dispatch table of field SLAVE ID (7 words)
+DATA  06A5  06BB  POLL_KEYTBL_RUN_LENGTH  ; key dispatch table of the run-length field (11 words)
+DATA  0705  0728  POLL_TXT_IF_TIMEOUT     ; "IF T.O. TX usr" field text + key table 071Ah
+DATA  0774  0797  POLL_TXT_IF_COMERR      ; "IF ComEr Tx usr" field text + key table 0789h
+DATA  07F6  080A  POLL_TXT_RXTX_DELAY     ; "RxTxDELAY=000mS" field text
+DATA  0871  0957  POLL_TEXTS              ; POLL-/MASTER/SLAVE header and setup-field texts
+DATA  09DD  09F3  POLL_RESULTS_KEYTBL     ; key dispatch table of the poll results screen (11 words)
+DATA  0C0F  0C43  POLL_RESULT_TEXTS       ; "POLL-01-UM=", "C=00000 TO=", "GD=00000 B=", "RX=00000 C=" templates
+DATA  0DF6  0E04  TXT_STATION_ID          ; "STATION  ID = " (printout)
+DATA  0F7C  0F84  CODE_LEVEL_JTBL         ; jump table 8/7/6/5-level code config (big-endian words)
+DATA  175F  1771  USER_KEYTBL_MSG_CODE    ; key table of code-type field (5 words) + option data 1769h for 9B06
+DATA  17B9  17C7  USER_EDIT_KEYTBL        ; key dispatch table of the user message hex editor (7 words)
+DATA  1A39  1A92  USER_TEXTS              ; "USER-", "MESSAGE NUMBER=", "ADDR=", "BUF REMAINS=", editor template, "KEY TD RD DEFINE"
+DATA  1AA3  1AB4  USER_DEFINE_TBL         ; key table of DEFINE field + option descriptor 1AADh
+DATA  1BAF  1BC4  USER_TXT_REPEAT         ; "REPEAT: 0 TIMES"

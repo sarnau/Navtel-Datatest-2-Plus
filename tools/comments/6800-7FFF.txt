@@ -1,0 +1,986 @@
+# Comments for functions 6800h-7FFFh (ECHO/MON SCC handlers, MON/TIMER/ALARM/ECHO screens,
+# BERT half-duplex task). Channel convention: even SCC regs (FD00+2n) = ch B = RD line,
+# odd (FD01+2n) = ch A = TD line. Page-3 SCC shadows: even 4Dh WR4, 50h WR3, 51h WR5, 52h WR6,
+# 59h WR15; odd = +0Dh (5Ah WR4, 5Dh WR3, 5Eh WR5, 5Fh WR6, 66h WR15).
+# Status-message codes for MSG_QUEUE_PUSH/REMOVE n = MSG16 entry 8+n (2 XMIT HOLD CD SP,
+# 3 RECV HOLD CD MK, 4 XMIT HOLD RTS SP, 5 RECV HOLD RTS MK, 0Ah SYN/BOP NOT FDX).
+
+@68FF
+| ECHO mode (32h=6) special-receive-condition interrupt of the even channel (B/RD). Entered
+| from SCC_VECTOR_TABLE (8306h) with context already saved by ISR_INT0_SCC.
+| Reads RR1: on Rx overrun the whole test is aborted (SCC_STOP_AND_RESET, stop flag 22h.6,
+| overrun flag 20h.1) and the ISR exits through SCC_ISR_EXIT_EVEN. Otherwise an End-of-Frame
+| (SDLC) is remembered in bit 0 of the even Rx state 3Fh, the error latch is reset with
+| WR0=30h and execution continues in the normal Rx-char handler ECHO_ISR_RX_EVEN (67FFh),
+| which reads the character still waiting in the FIFO.
+=68FF RR1 even: special Rx condition bits
+=6903 bit5 = Rx overrun -> abort test
+=6909 22h.6 = test stopped
+=6910 bit7 = End of Frame (SDLC)
+=6913 remember EOF for the Rx handler
+=6916 WR0 = 30h: error reset
+=691C continue as normal Rx char
+
+@691F
+| ECHO mode transmit-buffer-empty interrupt of the odd channel (A). Sends the next echo byte
+| or finishes the block.
+| Bytes pending = 4Ah (IMMED) or 50h (BUF'D, 22h.3: bytes up to the last message end).
+| If bytes remain: ECHO_GET_TX_CHAR fetches the next byte from the page-0 echo buffer and
+| SCC_ODD_TX_PUT_CHAR writes it (with BCC update). When the buffer is empty
+| SCC_ODD_TX_END_OF_BLOCK sends trailing BCC/pad chars; it returns C=1 once everything is out.
+| Then the transmit state is cleared (24h.5, 3Eh), in BUF'D mode the read index 49h is set to
+| the message-end index 51h, in BOP a CEh end-of-frame marker goes to the capture buffer,
+| and in half duplex (24h.2) the line is turned around: 22h.5 = receiving, WR15 even = 0 and
+| SCC_RX_START_EVEN re-enables the receiver.
+| Exits through SCC_ISR_EXIT_ODD (567Fh). Expects/sets P1 = page 3.
+=691F page 3 (SCC shadows)
+=6922 A = bytes in echo buffer (IMMED)
+=6924 BUF'D: only bytes up to last message end
+=6929 something left -> send it
+=692B empty: send BCC/pads, C=1 when all done
+=692E not finished yet -> exit
+=6930 transmit block finished
+=6938 BUF'D: read index := message-end index
+=693B BOP: capture end-of-frame marker CEh
+=6943 full duplex -> exit
+=6949 half duplex: now receiving
+=694C WR15 even = 0 (no ext/status ints)
+=6952 enable even receiver (or post RECV HOLD)
+=6958 fetch next echo byte from buffer
+=695B write it to the odd transmitter
+
+@6961
+| ECHO mode Rx-character interrupt of the odd channel (A/TD). Receives one character
+| (SCC_ODD_RX_GET_CHAR: R6/A = char, R7 = status, C=1 at block end) and stores it in the
+| page-0 echo buffer at write index 48h, count 4Ah.
+| - Buffer full (4Ah=FFh): in sync mode the receiver is put back into hunt (WR3 shadow 5Dh)
+|   and the char is dropped.
+| - At 250 bytes in async full duplex 20h.2 is set (flush request) and the echo transmitter
+|   task is woken (21h.2 running flag, ready flag 2Eh.3).
+| - Sync, BUF'D and first char of a block (24h.3 clear): the stripped SYN chars 39h (and 3Ah
+|   for 16-bit sync, WR4 bit4) are re-inserted in front of the data so they are echoed too.
+| - IMMED async: echo starts immediately; IMMED sync: after 3 bytes are buffered.
+| - BUF'D async: echo starts when the MESSAGE END char (53h) arrives or the flush flag 20h.2
+|   is set; sync/BOP: at end of block (3Eh.0 from the special-Rx ISR), after removing the
+|   trailer (2 CRC bytes in BOP, else 1/4/3Ch chars depending on the code/BCC flags (?)).
+| The message end is recorded as 50h = count, 51h = buffer index. Half duplex (24h.2):
+| receiver disabled at block end so the line can turn around.
+| Exits through SCC_ISR_EXIT_ODD.
+=6961 R6/A = char, R7 = status, C = block end
+=6965 4Ah = FFh: echo buffer full
+=6970 sync: put receiver back into hunt mode
+=697D 24h.3 = inside a received block
+=6985 not full: check high-water mark
+=698B 250 bytes: request flush (20h.2)
+=6990 wake echo transmitter once (task 3)
+=6997 page 0: echo buffer, write index 48h
+=699F sync: data LED on
+=69A2 IMMED sync: no SYN re-insertion
+=69AB first char of block: re-insert SYN1 (39h)
+=69B6 WR4 odd shadow bit4: 16-bit sync -> SYN2 too
+=69C7 now inside a block
+=69CA store the received char
+=69D1 async or BUF'D: also capture it
+=69D5 advance write index and count
+=69D9 BUF'D -> wait for message end
+=69DF IMMED sync: start echo after 3 bytes
+=69E6 BUF'D async: char = MESSAGE END (53h)?
+=69EC full duplex -> start echo
+=69F7 sync/BOP BUF'D: wait for end of block
+=69FC restore WR3 odd: back to hunt
+=6A0E remove trailer chars from the count
+=6A10 BOP: 2 CRC bytes
+=6A2D BOP: capture end-of-frame marker CEh
+=6A32 record message end: 50h count, 51h index
+=6A3A no end: flush request pending?
+=6A3F half duplex: Rx off (WR3 bit0) until turnaround
+=6A51 start echo transmitter if not yet running
+=6A5A 21h.2 = echo Tx running, wake task 3
+
+@6A61
+| ECHO mode special-receive-condition interrupt of the odd channel (A). Same as
+| ECHO_ISR_B_SPECIAL_RX: overrun aborts the test, End-of-Frame sets 3Eh.0, WR0=30h resets
+| the error and the char is processed by ECHO_ISR_A_RX_CHAR.
+=6A61 RR1 odd
+=6A65 Rx overrun -> abort test
+=6A72 End of Frame -> 3Eh.0
+=6A78 WR0 odd = 30h: error reset
+=6A7E handle the char normally
+
+@6A81
+| MON (menu 0) setup screen. MENU_GOTO 0 shows the screen and returns with the key code once
+| a key is pressed (continuation). Key 86h jumps to the last field (SUPPRESS SYN?), 87h to
+| the first field, anything else is an invalid key.
+| Field 1 (L_6A8F): BOTH / TD / RD selection, edited with FIELD_EDIT_HANDLER (descriptor
+| 6AC9h) on bits 0-1 of setup byte 0Ch (page 2 F80Ch). The code after FIELD_EDIT_HANDLER is
+| resumed when the field is left; R1 = exit reason, dispatched via table 6ABFh:
+| 0 RUN, 1 invalid, 2 stay, 3 back to the menu screen, 4 next field (SUPPRESS CHAR).
+=6A81 menu 0 = MON
+=6A86 key 86h: go to last field
+=6A8C key 87h: go to first field
+=6A8F field 1: BOTH/TD/RD
+=6A91 B0h = 1: field-edit mode
+=6A98 FFh -> FEh: cursor marker before the field
+=6A9E setup byte 0Ch bits 0-1: 0 BOTH, 1 TD, 2 RD
+=6AA7 edit; continues here when field is left
+=6AAC store new selection in bits 0-1
+=6AB5 R1 = exit reason -> table 6ABFh
+=6ABC other key: invalid
+
+@6AE6
+| MON setup field 2: "SUPPRESS CHAR=" on line 2. The current suppress character (setup byte
+| 0Eh) is shown as two hex digits when enabled (0Ch bit2), then INPUT_FIELD_MODE3 edits the
+| two digits at page 2 EBh (continuation). Every exit parses the input with
+| MON_PARSE_SUPPRESS_CHAR; the return code selects: 5 RUN, 0 stay, 1 previous field,
+| 2 next field (SUPPRESS SYN?), >=3 back to the key loop.
+=6AE9 mark cursor position in line 1
+=6AEF line 2 = "SUPPRESS CHAR="
+=6AF7 0Ch bit2: suppression enabled?
+=6AFE show current char 0Eh in hex at EBh
+=6B05 edit 2 hex digits at EBh, cursor 4Eh
+=6B0D 5 = RUN key
+=6B16 0 = stay in this field
+=6B1D 2 -> next field, 1 -> previous, >=3 -> key loop
+
+@6B2F
+| MON setup field 3: "SUPPRESS SYN?" N/Y via FIELD_EDIT_HANDLER (descriptor 6B5Eh) on
+| setup byte 0Ch bit3. Exit reasons (table 6B54h): 0 RUN, 1 invalid, 2 stay, 3 previous
+| field (SUPPRESS CHAR), 4 back to the menu screen.
+=6B32 0Ch bit3 -> A bit0 (0 = N, 1 = Y)
+=6B3D edit; resumed when the field is left
+=6B40 bit0 -> bit3
+=6B48 store SUPPRESS SYN flag
+=6B4D dispatch exit reason R1
+
+@6B7A
+| Parse the suppress character typed at page 2 EBh/ECh. Two blanks disable suppression
+| (clear 0Ch bit2); otherwise the two hex digits are converted into setup byte 0Eh and
+| 0Ch bit2 is set. Expects P1 = page 2.
+=6B7A first digit blank?
+=6B86 both blank: suppression off
+=6B8E hex digits -> setup byte 0Eh
+=6B95 suppression on
+
+@6B9D
+| Build LCD line 1 of the MON setup: "MON-" + BOTH/ TD / RD (5-byte entries at 6AD5h, each
+| with an FFh field marker) + "-SUP=" and, if enabled, the suppress char in hex at D3h.
+| Sets the display state C1h = 51h. Expects P1 = page 2. Also the menu-0 init (TBL_8467).
+=6B9D "MON-" at line-1 buffer C2h
+=6BA5 option index 0Ch bits 0-1
+=6BAB 5 bytes per option text
+=6BBF "-SUP=" with blank placeholder
+=6BC9 suppression enabled -> hex char at D3h
+=6BD3 display state C1h = 51h
+
+@6BFB
+| Menu-0 setup acceptance check (TBL_8417[0]): the MON setup has no invalid combinations,
+| so it simply returns (RUN continues).
+
+@6BFC
+| Select the previous MON run page: low nibble of setup byte 0Fh (page 2) is decremented,
+| wrapping from 0 to 7; the high nibble is kept. Expects P1 = page 2.
+=6C03 below 0 -> wrap to page 7
+=6C08 merge with high nibble and store
+
+@6C11
+| Select the next MON run page: low nibble of 0Fh + 1, wrapping from 7 to 0. Shares the store
+| code at 6C08h with MON_PAGE_PREV.
+=6C18 page 8 -> wrap to 0
+
+@6C1E
+| Unreferenced single RET between MON_PAGE_NEXT and MON_RUN_SCREEN (dead code (?)).
+
+@6C1F
+| MON run-screen loop (entered via TBL_83EF[0] while the monitor is running, and after every
+| key action). Draws the current page (MON_SHOW_PAGE), yields to the key loop, and on return
+| (continuation of YIELD_TO_KEY_LOOP) dispatches the key code (bit7 cleared) through the
+| 11-entry table 6C2Dh: 3 clear counters, 5 redraw, 6 previous page, 7 next page,
+| 8/9 scroll captured data, 10 RUN key; others invalid. All handlers jump back here.
+=6C22 wait for a key; resumes with A = key code
+=6C25 key index = code & 7Fh
+
+@6C43
+| MON clear key: zero all monitor counters and the timer (MON_CLEAR_COUNTERS), then redraw.
+
+@6C48
+| MON key "page back". On the data page (page 0) while the previously stored key code (page 2
+| B5h) is 85h, the captured-data view jumps to the start of the buffer instead (?: 85h seems
+| to be a shift/second-function prefix). Otherwise selects the previous page.
+=6C4E not on data page -> previous page
+=6C50 previous key 85h? (shift (?))
+=6C57 data view: go to oldest data
+
+@6C61
+| MON key "page forward": on the data page with previous key 85h the data view jumps to the
+| newest data (CAP_VIEW_GOTO_END), otherwise falls into MON_KEY_PAGE_NEXT_1.
+=6C67 not on data page -> next page
+=6C70 data view: go to newest data
+
+@6C75
+| Tail of MON_KEY_PAGE_NEXT: select the next page and redraw.
+
+@6C7A
+| MON scroll keys: only on the data page (0Fh = 0) the capture view is moved by R7
+| (CAP_VIEW_SCROLL: 01h forward, FFh to the start/back); on other pages the key just redraws.
+| MON_KEY_SCROLL_BACK enters at 6C87h with R7 = FFh and joins at 6C7Ch.
+=6C7A R7 = +1
+=6C7C only on the data page
+
+@6C87
+| See MON_KEY_SCROLL_FWD: R7 = FFh, then the common code at 6C7Ch.
+
+@6C8B
+| Clear all MON results: internal RAM 4Ah-63h (26 bytes: FRA/PAR error, frame and byte counters
+| for TD and RD) with interrupts disabled, page 3 8Eh-93h (TD/RD BCC error counters), then
+| tail-jumps to TIMER_RESET_ARM to restart the elapsed-time timer. Also TBL_8453[0].
+| Leaves P1 = page 3.
+=6C8B iRAM 4Ah..63h: TD/RD counters
+=6C8F counters are updated by the SCC ISRs
+=6C98 page 3 8Eh..93h: TD/RD BCC error counts
+=6CA4 reset/re-arm the TIMER as well
+
+@6CA7
+| Draw the current MON run page (low nibble of page-2 0Fh; the full byte is used, so the high
+| nibble must be 0 (?)) via TBL_6CB4: 0 captured data (CAP_RENDER_LCD), 1 TIMER screen
+| (MENU_INIT_ALT), 2 bytes, 3 frames, 4 parity errors, 5 BCC errors, 6 framing errors,
+| 7 setup screen (MENU_INIT_CURRENT).
+=6CAA page index (setup byte 0Fh)
+
+@6CC4
+| Counter page "TD BYTES = n / RD BYTES = n": loads both texts (6D99h) into the LCD buffers,
+| converts the 4-byte little-endian iRAM counters 5Ch (TD) and 60h (RD) to BCD in page 1 F4h
+| and writes up to 5 digits (or mantissa + exponent) to line 1 CEh / line 2 E7h.
+=6CC4 texts "TD BYTES =" / "RD BYTES ="
+=6CCA TD byte counter iRAM 5Ch (4 bytes)
+=6CD3 5 BCD bytes -> digits at line 1 CEh
+=6CDA RD byte counter iRAM 60h
+=6CE3 -> line 2 E7h
+
+@6CEB
+| Counter page "TD FRAMES / RD FRAMES": 3-byte counters 56h (TD) and 59h (RD), as
+| MON_SHOW_BYTES.
+=6CF1 TD frames iRAM 56h (3 bytes)
+=6D01 RD frames iRAM 59h
+
+@6D12
+| Counter page "TD PAR ERR / RD PAR ERR": 3-byte counters 50h (TD) and 53h (RD).
+=6D18 TD parity errors iRAM 50h
+=6D28 RD parity errors iRAM 53h
+
+@6D39
+| Counter page "TD BCC ERR / RD BCC ERR": these counters live in page-3 XRAM (8Eh TD, 91h RD,
+| 3 bytes each), so they are loaded into R4:R5:R6 and converted with CONV_BIN24_TO_BCD.
+=6D3F TD BCC errors page 3 8Eh..90h
+=6D4E 24-bit -> BCD at page 1 F4h
+=6D58 RD BCC errors page 3 91h..93h
+
+@6D72
+| Counter page "TD FRA ERR / RD FRA ERR": 3-byte counters 4Ah (TD) and 4Dh (RD) (framing
+| errors in async, aborts/breaks inside a frame).
+=6D78 TD framing errors iRAM 4Ah
+=6D88 RD framing errors iRAM 4Dh
+
+@6E1B
+| Print the line being assembled in the page-0 XRAM buffer: R0 = number of bytes built at
+| F800h (current P1 page, normally 0), printed with PRINT_XRAM_N (+ newline); then R0 = 0 for
+| the next line. R2 is preserved (saved in B). Used by many print routines.
+=6E1D byte count = current write pointer R0
+=6E27 restart the line buffer
+
+@6E2A
+| A = page-2 XRAM byte @R1 (setup data) without disturbing the caller's page selection.
+
+@6E33
+| Print both LCD text buffers (line 1, newline, line 2, newline) - used to print the
+| counter pages exactly as displayed.
+
+@6E40
+| Print the MON setup (TBL_847B[0]) using the page-0 line buffer: "MON-" + BOTH/TD/RD,
+| "SUPPRESS CHAR=" Y/N (0Ch bit2; the character itself is not printed), "SUPPRESS SYN?" Y/N
+| (0Ch bit3), followed by the line parameters (PRINT_SETUP_LINE_PARAMS).
+=6E40 "MON-" into page-0 line buffer
+=6E4B R2 = MON setup byte 0Ch (page 2)
+=6E51 bit0 = TD, bit1 = RD, none = BOTH
+=6E69 print line 1
+=6E73 bit2: suppress char enabled -> 'Y'
+=6E89 one space before the answer
+=6E8D bit3: suppress SYN -> 'Y'
+=6E9B then the line setup parameters
+
+@6E9F
+| Print the MON results (TBL_848F[0]): each counter page is built in the LCD buffers and
+| printed as two lines (bytes, frames, parity, BCC, framing errors), then the captured data
+| buffer (PRINT_CAPTURE_BUFFER). Selects page 2 first.
+=6EA5 TD/RD BYTES
+=6EAB TD/RD FRAMES
+=6EB1 TD/RD PAR ERR
+=6EB7 TD/RD BCC ERR
+=6EBD TD/RD FRA ERR
+=6EC3 captured data
+
+@6EC7
+| Task 0Fh of the scheduler (resume address table 84A4h), started by SCC_POSTINIT_BERT
+| (2Fh.7) in BERT mode. It sequences half-duplex/simplex BERT: alternate transmit block /
+| receive block with a receive time-out, line turnaround and inter-block delay (?).
+| It never returns: it sleeps with TASK_SLEEP_MS / TASK_SLEEP_128MS and quits through
+| TASK_EXIT as soon as the stop request 21h.6 is seen.
+| Flags/variables: 22h.5 = transmission finished, now receiving; page 3 6Ah = event bits
+| set by the ISRs (bit0 Tx block done (SCC_x_TX_SHUTDOWN), bit1 block received, bit3 receive
+| condition (?)); 24h.6 selects the channel pair (DTE: Tx odd/Rx even, else swapped);
+| 55h-57h = remaining block count, decremented every second pass (24h.5 toggles) unless
+| continuous (21h.0) - at 0 the test ends (L_722F: SCC_STOP_AND_RESET, 22h.6);
+| setup byte 0Fh = receive time-out in s (0 = none): page 3 7Ch counts seconds, 7Dh counts
+| 200 x 5 ms; a time-out disables the receiver and increments TIME OUTS (page 3 8Ah/8Bh).
+| L_7019 (block finished): ext/status ints off, WR4 restored, block state cleared, block
+| parameters reloaded from page 3 6Dh-72h (pattern / user-message descriptor), PRBS seed
+| 26h-29h = A144h, then a turnaround delay computed from the remaining time and the character
+| time, carrier check (XMIT HOLD CD / RTS posted while DCD is present), and the receiver and
+| transmitter of the selected channels are restarted (SCC_RX_START_x / SCC_TX_START_x).
+=6EC7 22h.5: receive phase
+=6ECD transmit phase: clear RECV HOLD message
+=6EDD stop requested -> end task
+=6EE3 page 3 6Ah.0: transmit block done?
+=6EEC not yet: sleep 2 ms and re-check
+=6EF3 continuous run: no block counting
+=6EF6 count every second pass (24h.5 toggles)
+=6EFB decrement remaining blocks 55h..57h
+=6F0C all blocks done -> end test
+=6F11 setup byte 0Fh = receive time-out (s)
+=6F1E no time-out: wait for receive events
+=6F2A 6Ah.1: block received -> turnaround
+=6F30 6Ah.3 (and not 25h.5) -> drain/turnaround
+=6F39 sleep 5 ms
+=6F40 with time-out: same wait, counting time
+=6F60 7Dh: 200 x 5 ms = 1 s
+=6F6D 7Ch: seconds left
+=6F74 time-out: stop 50 ms timer, Rx off
+=6F82 count TIME OUTS (page 3 8Ah/8Bh)
+=6F94 receive phase (22h.5 set)
+=6F9D atomically test 6Ah.0
+=6FA8 reset 1 s sub-counter, back to tx phase
+=6FB4 24h.3 = block reception in progress
+=6FD5 block received -> turnaround
+=6FED shorten the turnaround wait (min 8Ch)
+=6FFC 54h pending -> sleep 128 ms steps
+=700A Rx off on the active channel
+=7019 block finished: prepare the next one
+=701D WR15 both = 0 (no ext/status ints)
+=7025 restore WR4 from the shadows
+=7033 clear receive/block state
+=703E block countdown (as at 6EF3)
+=7057 wait for 4Ah = 0, then end test
+=7067 wait until 4Ah = 0 (2 ms sleeps)
+=7072 clear event bits, reload block params
+=707E user message or 25h.6: alternate pointers
+=70B2 load user-message descriptor
+=70C4 PRBS: seed generators 26h-29h = A144h
+=70D0 54h = 3 (or 10h with 25h.5)
+=70DC reload the time-out seconds 7Ch
+=70F7 compute turnaround delay from elapsed time
+=710B async only: delay depends on char time
+=7129 delay loop (~0.86 ms per DELAY)
+=712E last block sent (count 0) -> transmit only
+=7140 24h.6: transmit on odd channel
+=7155 24h.6 set: Tx odd / Rx even
+=715B RR0 even bit3 = DCD present?
+=7162 post XMIT HOLD CD SP while carrier on
+=7179 carrier gone: remove message
+=7181 23h.7: fixed delay instead of DCD check
+=71A9 start Rx even + Tx odd, then loop
+=71B8 24h.6 clear: Tx even / Rx odd
+=71C2 post XMIT HOLD RTS SP while DCD odd on
+=7209 start Rx odd + Tx even, then loop
+=7218 wait for odd DCD to drop, then end
+=722F end of test: stop SCC, 22h.6 = stopped
+
+@7237
+| End a transmission on the odd channel (A): WR0 = 28h resets the pending Tx interrupt, then
+| waits until the last character has really left the SCC: sync - RR0 bit2 (Tx buffer
+| empty) and, for BOP (23h.6), an extra delay of 39h x ~0.86 ms for CRC/closing flag; async -
+| RR1 bit0 (All Sent). Then WR5 shadow 5Eh: Tx Enable (bit3) off, WR15 = 0, RTS (bit1) off,
+| WR6 reloaded from shadow 5Fh. Sets 22h.5 (now receiving) and page 3 6Ah.0 (Tx block done,
+| polled by BERT_HDX_TASK). Expects P1 = page 3.
+=7239 WR0 = 28h: reset Tx int pending
+=723F async -> wait for All Sent
+=7242 sync: wait RR0 bit2 (Tx buffer empty)
+=7249 BOP: extra delay for CRC + flag
+=7257 async: RR1 bit0 = All Sent
+=725E WR5 odd: Tx Enable off
+=7268 WR15 odd = 0: no ext/status ints
+=726D WR5 odd: RTS off
+=7277 WR6 odd from shadow (sync char/address)
+=727E 22h.5 = transmission finished
+=7280 6Ah.0: tell BERT_HDX_TASK
+
+@7287
+| Even-channel (B) twin of SCC_A_TX_SHUTDOWN: same sequence on WR0/RR0/RR1/WR5/WR15/WR6 of
+| the even channel with shadows 51h (WR5) and 52h (WR6).
+=7289 WR0 = 28h: reset Tx int pending
+=7292 sync: wait RR0 bit2
+=7299 BOP: delay for CRC + flag
+=72A7 async: wait All Sent
+=72AE WR5 even: Tx Enable off
+=72B8 WR15 even = 0
+=72BD WR5 even: RTS off
+=72C7 WR6 even from shadow
+=72CE 22h.5 + 6Ah.0: Tx block done
+
+@72D7
+| MON mode Tx-buffer-empty vector of the even channel: the monitor never transmits, so this
+| is a single NOP that falls into MON_ISR_B_RX_CHAR (any stray interrupt is treated as a
+| receive interrupt).
+
+@72D8
+| MON mode receive interrupt of the even channel (B = RD line). Also entered from
+| MON_ISR_B_SPECIAL_RX after an error reset.
+| SCC_EVEN_RX_GET_CHAR returns R6 = char, R7 = status (bit6 BCC/CRC error, bit4 parity
+| error, bit7 sync lost) and C = 1 at end of block/frame.
+| End of block: clear the RD in-frame flag 23h.5, rewrite WR3 (keep receiver), count a BCC
+| error (page 3 91h) and an RD frame (59h), data LED off. With sync-loss detection (25h.4) a
+| char equal to 3Bh puts the receiver back into hunt; on sync loss a trap (TRAP_TRIGGER) fires
+| when the trap watches this line (24h.6 set, 2Ch.3 armed, not yet triggered 2Ch.7).
+| Other chars: parity error -> RD PAR ERR (53h); 23h.5 set; data LED on when the TD side is
+| also in a frame (23h.4) or in half duplex (24h.2).
+| Filtering: SUPPRESS SYN (23h.1) drops SYN1/SYN2 (39h/3Ah), SUPPRESS CHAR (23h.3) drops the
+| char in 49h - dropped chars are neither captured nor counted. Kept chars are stored in the
+| capture buffer (CAP_STORE_EVEN_CH_FORCE) and counted in RD BYTES (60h-63h).
+| An error (20h.2) triggers the error trap (2Ch.0) when this line is watched.
+| Ends with WR0 = 38h (reset IUS), context restore and RETI (inline copy of the exit code).
+=72D8 R6 = char, R7 = status, C = end of block
+=72DD not end of block -> 733C
+=72DF RD no longer inside a frame
+=72E4 rewrite WR3 even (bit4 hunt cleared)
+=72ED reset even Rx state
+=72F0 status bit6: BCC/CRC error
+=72F3 20h.2 = error seen (for the error trap)
+=72F5 RD BCC ERR (page 3 91h..93h) += 1
+=7306 RD FRAMES (59h..5Bh) += 1
+=7313 data/sync LED off (latch bit 3)
+=731B 25h.4: sync-loss detection enabled
+=731F char 3Bh -> re-enter hunt mode
+=732B status bit7: sync lost
+=732E trap watches RD (24h.6)?
+=7331 2Ch.3 = trap on sync loss armed
+=733C ordinary character
+=733F parity error -> RD PAR ERR (53h..55h)
+=734E 23h.5 = RD inside a frame
+=7351 LED already on?
+=7354 HDX or TD also active -> LED on
+=7363 SUPPRESS SYN: drop SYN1/SYN2 (39h/3Ah)
+=7370 SUPPRESS CHAR: drop the char in 49h
+=7378 capture char in the buffer
+=737B RD BYTES (60h..63h) += 1
+=738D error seen in this interrupt?
+=7390 error trap only if trap watches RD
+=7393 2Ch.0 = trap on error armed
+=739C clear error flag
+=739E WR0 even = 38h: reset highest IUS; RETI
+
+@73B1
+| MON mode external/status interrupt of the even channel (RD): reads RR0, resets the
+| ext/status latch (WR0 = 10h). A Break/Abort (RR0 bit7) while RD is inside a frame (23h.5)
+| counts as an RD framing error (4Dh); the data register is read to discard the garbage
+| char and the error-trap check of MON_ISR_B_RX_CHAR (7390h) is reused. Exits there.
+=73B1 B = RR0 even
+=73BA WR0 = 10h: reset ext/status interrupts
+=73BD bit7 Break/Abort? no -> exit
+=73C0 discard received garbage char
+=73C4 only inside a frame
+=73C7 RD FRA ERR (4Dh..4Fh) += 1
+
+@73D6
+| MON mode special-receive-condition interrupt of the even channel (RD). RR1:
+| - bit5 Rx overrun: test aborted (SCC_STOP_AND_RESET, 22h.6, 20h.1), exit via
+|   SCC_ISR_EXIT_EVEN.
+| - async (22h.2 clear): bit6 = framing error -> RD FRA ERR (4Dh).
+| - BOP (23h.6): the condition is an end of frame; bit6 = CRC error -> RD BCC ERR (page 3
+|   91h); RD frame counted (59h), in-frame flag cleared.
+| In these cases the char is read, the error latch reset (WR0 = 30h), the char captured and
+| then a CEh end-of-frame marker is captured/counted via the common code at 7378h.
+| Char-sync errors (parity) are passed on to MON_ISR_B_RX_CHAR after an error reset.
+=73D6 RR1 even
+=73DA bit5 = Rx overrun -> abort
+=73DD async -> framing error check
+=73E0 char sync -> normal Rx handler
+=73E6 BOP: bit6 = CRC error
+=73EB RD BCC ERR (page 3 91h) += 1
+=73FC end of frame: RD FRAMES += 1
+=740B read the char, WR0 = 30h error reset
+=7416 capture the char
+=7419 then capture end-of-frame marker CEh
+=741E async: bit6 = framing error
+=7424 RD FRA ERR (4Dh) += 1
+=7432 WR0 = 30h, handle as normal char
+=743B overrun: stop the monitor
+
+@7445
+| MON mode Tx-buffer-empty vector of the odd channel: NOP falling into MON_ISR_A_RX_CHAR
+| (the monitor never transmits).
+
+@7446
+| MON mode receive interrupt of the odd channel (A = TD line). Mirror of MON_ISR_B_RX_CHAR
+| with the TD counters: frames 56h, BCC errors page 3 8Eh, parity errors 50h, bytes 5Ch-5Fh;
+| in-frame flag 23h.4, error flag 20h.3, odd shadows (WR3 5Dh), capture with
+| CAP_STORE_ODD_CH_FORCE. Traps fire when the trap watches TD (24h.6 clear).
+| Exits with WR0 odd = 38h and RETI.
+=7446 R6 = char, R7 = status, C = end of block
+=744D TD no longer inside a frame
+=7452 rewrite WR3 odd
+=745E bit6: BCC/CRC error -> TD BCC ERR (8Eh)
+=7474 TD FRAMES (56h..58h) += 1
+=7481 data LED off
+=7489 sync-loss detection: char 3Bh -> hunt
+=7499 sync lost: trap if watching TD
+=74AA parity error -> TD PAR ERR (50h..52h)
+=74BC 23h.4 = TD inside a frame
+=74C2 HDX or RD also active -> LED on
+=74D1 SUPPRESS SYN: drop 39h/3Ah
+=74DE SUPPRESS CHAR: drop char 49h
+=74E6 capture char
+=74E9 TD BYTES (5Ch..5Fh) += 1
+=74FB error seen -> error trap if watching TD
+=750C WR0 odd = 38h: reset IUS, RETI
+
+@751F
+| MON mode external/status interrupt of the odd channel (TD): Break/Abort inside a TD frame
+| (23h.4) counts as TD framing error (4Ah). Mirror of MON_ISR_B_EXT_STATUS; exits through
+| the error-trap check of MON_ISR_A_RX_CHAR (74FEh).
+=751F B = RR0 odd
+=7525 WR0 = 10h: reset ext/status ints
+=752B bit7 Break/Abort?
+=752E discard the char
+=7536 TD FRA ERR (4Ah..4Ch) += 1
+
+@7544
+| MON mode special-receive-condition interrupt of the odd channel (TD). Mirror of
+| MON_ISR_B_SPECIAL_RX: overrun aborts, async framing error -> TD FRA ERR (4Ah), BOP end of
+| frame with CRC error -> TD BCC ERR (page 3 8Eh) and TD frame count (56h), char + CEh marker
+| captured via the common code at 74E6h.
+=7544 RR1 odd
+=7548 Rx overrun -> abort
+=7554 BOP: CRC error -> TD BCC ERR (8Eh)
+=756A end of frame: TD FRAMES += 1
+=7579 read char, WR0 = 30h error reset
+=7587 then capture marker CEh
+=758C async: framing error -> TD FRA ERR
+=75A0 others: error reset, normal Rx handler
+=75A9 overrun: stop the monitor
+
+@75B3
+| MON mode line-prepare hook (835Dh table, called from SETUP_APPLY_LINE_CONFIG with R2 =
+| setup record offset, P1 = page 2): sets SUPPRESS CHAR (23h.3) from setup byte 0Ch bit2 and,
+| for char-sync (not BOP), SUPPRESS SYN (23h.1) from bit3; the suppress char (byte 0Eh
+| masked with the char mask 40h) goes to 49h. Clears the Rx states 3Eh/3Fh and enables
+| the Break/Abort interrupt (WR15 bit7) in both WR15 shadows (59h even, 66h odd), then
+| programs the SCC (SCC_LOAD_FROM_SHADOWS).
+=75B3 reset odd/even Rx state
+=75B9 setup byte 0Ch
+=75BE bit2: suppress char -> 23h.3
+=75C3 char sync only: bit3 -> suppress SYN 23h.1
+=75CE byte 0Eh & char mask -> suppress char 49h
+=75D8 WR15 odd shadow: Break/Abort IE
+=75DE WR15 even shadow: Break/Abort IE
+=75E4 program both SCC channels
+
+@75E7
+| MON mode start hook (JTBL_837E[0], after the SCC has been programmed): latch outputs
+| 2Dh bits 0-1 set, 2-4 cleared (LEDs off), then enables the receivers selected by setup
+| byte 0Ch bits 0-1: BOTH -> even (RD) and odd (TD); RD (2) -> even only, with the TD in-frame
+| flag 23h.4 preset; TD (1) -> odd only, with 23h.5 preset (so the LED logic, which needs
+| both sides in a frame, still works). Finishes with SCC_ENABLE_MIE_RUN.
+=75E9 latch: bits 0-1 on, 2-4 off
+=75FC MON setup byte 0Ch bits 0-1
+=7606 BOTH
+=760B RD only: preset TD in-frame flag
+=760D WR3 even: Rx Enable (RD)
+=761A RD only -> no odd receiver
+=7620 TD only: preset RD in-frame flag
+=7622 WR3 odd: Rx Enable (TD)
+=762F WR9 = 19h: MIE, running
+
+@7632
+| TIMER key (key table 8E90h): shows the TIMER screen (TIMER_SHOW: "TIMER-start-stop" and
+| the elapsed time), sets edit mode B0h = 0 and waits for a key (continuation). 86h goes to
+| the stop-condition field, 87h to the start-condition field, other keys are invalid.
+| Timer setup byte: page 2 AFh, low nibble = start, high nibble = stop condition
+| (0 AUTO, 1 E1M, 2 E1S, 3 E2M, 4 E2S; E1/E2 = external inputs on P3.5/P3.4, M/S = mark/space).
+=7635 B0h = 0: wait for a key
+=763C 86h -> stop field
+=7642 87h -> start field
+
+@7645
+| Timer start-condition field. Line 1 = TIMER_SHOW_LINE1 with a cursor marker (FFh -> FEh
+| at C9h). The option index is kept in page 2 FAh while editing. Line 2 shows a window of
+| three option texts (pointer table 7883h, 3 consecutive strings) with a FEh cursor marker
+| at offset 788Dh[index]. With B0h = 1 the key loop returns here; keys are dispatched via
+| table 7831h (option -/+, store and stay/next field/menu/RUN, clear). L_7652 is the
+| common redraw entry used by the -/+ handlers with A = new index.
+=7648 FFh -> FEh: field cursor in line 1
+=764D current start condition (AFh low nibble)
+=7652 FAh = option being edited
+=7655 line 2: pointer to 3-option window
+=7671 copy three option texts
+=7677 0Fh = end of line
+=767D cursor offset for this option
+=768C FEh cursor marker in line 2
+=769C B0h = 1: option-edit mode
+=76A1 wait for key -> table 7831h
+
+@76AD
+| Start field: previous option (FAh - 1, not below 0) and redraw via L_7652.
+=76B0 already 0 -> unchanged
+
+@76B5
+| Start field: next option (FAh + 1, max 4 = E2S) and redraw via L_7652.
+=76B8 already E2S -> unchanged
+
+@76C0
+| Start field: store the option (TIMER_STORE_START) and start the test (RUN_KEY_START).
+
+@76C6
+| Start field: store the option and stay in the start field.
+
+@76CC
+| Store the edited start option (FAh) into the low nibble of page 2 AFh.
+
+@76DA
+| Start field: store and return to the mode's main screen (MENU_RETURN_TO_MODE).
+
+@76E0
+| Start field: store and fall into TIMER_FIELD_STOP (next field).
+
+@76E3
+| Timer stop-condition field: same as TIMER_FIELD_START but for the high nibble of AFh,
+| cursor marker at line-1 CFh and key table 7847h. L_76F1 is the redraw entry with A =
+| option index.
+=76E6 FFh -> FEh: field cursor in line 1
+=76EB stop condition = AFh high nibble
+=76F1 FAh = option being edited
+=7710 copy the three-option window
+=7728 FEh cursor marker in line 2
+=7738 B0h = 1: option-edit mode
+=773D wait for key -> table 7847h
+
+@7746
+| Stop field: previous option (min 0), redraw via L_76F1.
+
+@774E
+| Stop field: next option (max 4), redraw via L_76F1.
+
+@7759
+| Stop field: store the option and start the test (RUN_KEY_START).
+
+@775F
+| Stop field: store and stay in the stop field.
+
+@7765
+| Store the edited stop option (FAh) into the high nibble of page 2 AFh.
+
+@7774
+| Stop field: store and go back to the start field.
+
+@777A
+| Stop field: store and return to the mode's main screen.
+
+@7780
+| TIMER clear key: timer setup AFh = 0 (AUTO/AUTO), elapsed time 34h-36h = 0, timer state
+| 2Ah/2Bh = 0, then redisplay via TIMER_MENU.
+=7784 elapsed ms counter 34h..36h = 0
+=778A timer state machine 2Ah/2Bh = 0
+
+@7791
+| Build LCD line 1 "TIMER-" + start text + "-" + stop text from the condition texts at
+| 7865h (6 bytes each, FFh field marker + text), terminated with 0Fh. Selects page 2.
+=7794 "TIMER-" at line-1 buffer C2h
+=779C start condition: AFh low nibble
+=77A6 6 bytes per condition text
+=77B5 '-' separator
+=77B9 stop condition: AFh high nibble
+
+@77D6
+| Full TIMER screen (also MENU_INIT_ALT and MON page 1): line 1 from TIMER_SHOW_LINE1, line 2
+| "   -nnnnnmS-   " with the elapsed time (3-byte binary ms counter 34h-36h -> BCD -> up to
+| 5 digits or mantissa + exponent at E1h). Once the start condition has occurred (2Bh.6)
+| its label (78A7h, 5 bytes per condition, index = 2Ah low nibble / 3) is shown left, once
+| the stop condition has occurred (2Bh.7) the stop label is shown right (E9h).
+=77D9 line 2 template "   -00000mS-   "
+=77E1 elapsed time 34h..36h (ms, binary)
+=77EA digits at line 2 E1h
+=77F1 2Bh.6: timer started -> show start label
+=77F4 2Ah low nibble = start state * 3
+=7810 2Bh.7: timer stopped -> show stop label
+
+@78C0
+| Reset and arm the elapsed-time timer (also called by MON_CLEAR_COUNTERS and other clear
+| keys). Clears 34h-36h and the state 2Ah/2Bh, samples the external inputs (P3.4/P3.5 ->
+| 2Bh.4/2Bh.5), sets 2Bh.2/2Bh.3, and stores the start condition * 3 in 2Ah low nibble and
+| the stop condition * 3 in 2Ah high nibble (state indexes for the 3-byte LJMP table 8797h
+| in ISR_TIMER0_1MS). Via TIMER_ARM_START_JTBL, an edge condition whose input is already at
+| the opposite level clears 2Bh.3 (?: "waiting for the level change"). The trailing
+| JMP @A+DPTR into 7925h only runs with A = 0 and therefore just returns.
+=78CB sample E1/E2 inputs (P3.5/P3.4)
+=78D1 2Bh.2/2Bh.3 armed flags (?)
+=78DA timer setup byte AFh (page 2)
+=78E3 start condition * 3 -> state 2Ah
+=78E9 jump by start condition
+
+@78ED
+| LJMP table indexed by start condition * 3: AUTO (directly to the stop-condition part at
+| 7910h), E1M, E1S, E2M, E2S. Each case tests the current input level in 2Bh and clears
+| 2Bh.3 when the input is not yet at the requested level, then continues at 7910h, which
+| stores the stop condition * 3 in the high nibble of 2Ah.
+=78ED AUTO: no input condition
+
+@78F0
+| Table entry E1M: LJMP 78FCh - if E1 (2Bh.5) is already 1 keep 2Bh.3, else clear it.
+
+@78F3
+| Table entry E1S: LJMP 7901h - clear 2Bh.3 unless E1 is 0.
+
+@78F6
+| Table entry E2M: LJMP 7906h - test E2 (2Bh.4) for 1.
+
+@78F9
+| Table entry E2S: LJMP 790Bh - test E2 for 0.
+
+@7926
+| Entry 1 of the JMP @A+DPTR table at 7925h (two NOPs, then SETB 2Bh.5 = E1 level 1).
+| With the code at 791Dh the table is only reached with A = 0 (RET), so these four helpers
+| look unreachable (?).
+
+@792B
+| CLR 2Bh.5 (E1 level 0) - entry of table 7925h, apparently unused (?).
+
+@792E
+| SETB 2Bh.4 (E2 level 1) - entry of table 7925h, apparently unused (?).
+
+@7931
+| CLR 2Bh.4 (E2 level 0) - entry of table 7925h, apparently unused (?).
+
+@7934
+| Print the TIMER setup line ("TIMER-start-stop") from the LCD line-1 buffer.
+
+@793E
+| Print the TIMER result line (elapsed time, line 2 of TIMER_SHOW).
+
+@7948
+| ALARM key (key table 8E90h[4]): shows "ALARM-OFF/ON-condition" (ALARM_SHOW_LINE1) with an
+| empty line 2, B0h = 0 and waits for a key: 86h -> condition field, 87h -> ON/OFF field.
+| Alarm setup byte page 2 AEh: bit7 ON, bit6 already fired, low nibble condition
+| (0 ERROR, 1 E1M, 2 E1S, 3 END, 4 SYNLOSS).
+=794E B0h = 0: wait for a key
+=7955 86h -> condition field
+=795B 87h -> ON/OFF field
+
+@795E
+| ON/OFF field of the ALARM screen: FIELD_EDIT_HANDLER (descriptor 7991h: OFF / ON) on
+| bit7 of AEh. Exit reasons via TBL_7987: 0 RUN, 1 clear, 2 stay, 3 back to the mode
+| screen, 4 condition field.
+=7961 FFh -> FEh: field cursor
+=7966 AEh bit7 -> A bit0
+=796F edit OFF/ON; resumed when left
+=7972 bit0 -> bit7 of AEh
+=797D exit reason via TBL_7987
+=7984 other keys invalid
+
+@79A1
+| Condition field of the ALARM screen: option editor like the TIMER fields (window texts
+| 7AC2h, cursor offsets 7ACCh, key table 7A7Eh); L_79AE redraws with A = option index.
+=79A4 field cursor in line 1
+=79A9 condition = AEh low nibble
+=79AE FAh = option being edited (redraw entry)
+=79B1 line 2: three-option window (7AC2h)
+=79D9 cursor offset 7ACCh[index]
+=79E8 FEh cursor marker
+=79F8 B0h = 1: option-edit mode
+=79FD wait key -> table 7A7Eh
+
+@7A06
+| Condition field: previous option (min 0), redraw via L_79AE. Note: the stray
+| MOVX @DPTR,A at 7A0Ch writes the new index to whatever DPTR points at (the key table
+| address 7A7Eh+ in XRAM space) - harmless leftover (?).
+=7A09 already 0 -> unchanged
+=7A0C stray write through DPTR (?)
+
+@7A0F
+| Condition field: next option (max 4 = SYNLOSS), redraw.
+
+@7A1A
+| Condition field: store and return to the mode's main screen.
+
+@7A20
+| Condition field: store and stay.
+
+@7A26
+| Condition field: store and start the test (RUN_KEY_START).
+
+@7A2C
+| Condition field: store and go back to the ON/OFF field.
+
+@7A32
+| Store the edited condition (FAh) into the low nibble of page 2 AEh (keeps ON/fired bits).
+
+@7A40
+| ALARM clear key: AEh = 0 (alarm OFF, condition ERROR, not fired), redisplay.
+
+@7A47
+| Build LCD line 1: "ALARM-" + "OFF"/" ON" (4-byte texts at 7996h/799Ah by AEh bit7) + "-" +
+| condition text (7 bytes per entry at 7A9Ch: ERROR, E1M, E1S, END, SYNLOSS), terminated
+| with 0Fh. Expects P1 = page 2 (MOVX @R1).
+=7A4F alarm byte AEh, kept in R7
+=7A56 bit7: ON
+=7A61 '-' separator
+=7A65 condition index -> 7-byte text
+
+@7AD1
+| Alarm supervisor, called periodically by TASK_RUN_UPDATE while a test runs. If the alarm
+| is ON (AEh bit7) and has not fired yet (bit6), the condition in the low nibble is tested
+| through table 7B78h; each test jumps to ALARM_FIRE when met, otherwise returns.
+=7AD8 alarm OFF -> return
+=7ADB already fired -> return
+=7ADE dispatch on condition
+
+@7AE6
+| Condition ERROR: dispatch on the current menu 31h via table 7B82h (MON, BERT, ECHO = none,
+| POLL, others none).
+
+@7AEE
+| ERROR test for MON: ORs the framing and parity error counters (iRAM 4Ah-55h) and the BCC
+| error counters (page 3 8Eh-93h); any nonzero byte fires the alarm.
+=7AEE iRAM 4Ah..55h: FRA + PAR error counters
+=7AF7 page 3 8Eh..93h: BCC error counters
+
+@7B0B
+| ERROR test for BERT: ORs iRAM 5Dh-63h and page 3 84h-8Dh (BERT error counters (?)); any
+| nonzero byte fires the alarm. Falls into a RET at 7B27h (the ECHO entry: no check).
+=7B0C BERT error counters in iRAM 5Dh..63h
+=7B16 page 3 84h..8Dh
+
+@7B28
+| ERROR test for POLL: scans the 32 station result records in page 8 (8 bytes each) and fires
+| when any of the bytes at offsets 2, 3, 6 or 7 (error/time-out counts (?)) is nonzero.
+=7B28 32 stations
+=7B2D page 8: poll results
+=7B30 offsets 2,3: error count (?)
+=7B39 offsets 6,7: second count (?)
+=7B46 entry for menus without error check
+
+@7B49
+| Condition E1M: fire when the E1 input (T1 = P3.5) is high.
+
+@7B4D
+| Condition E1S: fire when E1 (P3.5) is low.
+
+@7B51
+| Condition END: fire when the test has stopped (22h.6).
+
+@7B55
+| Condition SYNLOSS: fire when the sync-loss latch bit 2Dh.4 is set.
+
+@7B59
+| Fire the alarm: mark it as fired (page 2 AEh bit6, so it is reported only once) and queue
+| beep pattern 1 four times (BEEP_REQUEST).
+=7B5C AEh bit6 = alarm fired
+=7B63 four beeps
+
+@7B96
+| Print the ALARM setup line ("ALARM-ON-condition").
+
+@7DF5
+| ECHO (menu 2) setup screen: MENU_GOTO 2, then 86h -> MESSAGE END field, 87h -> IMMED/BUF'D
+| field, other keys invalid.
+| Field 1 (L_7E03): IMMED / BUF'D via FIELD_EDIT_HANDLER (descriptor 7E3Dh) - the result is
+| written as the whole page-2 byte 2Eh (bit0: 0 IMMED, 1 BUF'D). Exit reasons via TBL_7E22:
+| 0 RUN, 1 invalid, 2 stay, 3 back to the menu screen, 4 MESSAGE END field.
+=7DF5 menu 2 = ECHO
+=7DFA 86h -> MESSAGE END field
+=7E00 87h -> mode field
+
+@7E03
+| ECHO field 1 entry (IMMED/BUF'D), see ECHO_MENU.
+=7E06 FFh -> FEh field cursor at C8h
+=7E0B current mode byte 2Eh
+=7E11 edit; resumed when field is left
+=7E14 store mode (2Eh)
+=7E1B dispatch exit reason R1
+
+@7E42
+| ECHO field 2: "MESSAGE END = hh" - the end-of-message character (page 2 2Fh) for BUF'D
+| echo. Edits two hex digits at EBh with INPUT_FIELD_MODE3 (continuation), converts them
+| into 2Fh on every exit, and dispatches the return code via table 7E64h:
+| 0 stay, 1 previous field, 2 back to the mode screen, 3/4 key loop, 5 RUN, 6 stay.
+=7E45 FFh -> FEh field cursor at CFh
+=7E4A line 2 "MESSAGE END = hh"
+=7E4D edit 2 hex digits at EBh
+=7E56 digits -> message-end char 2Fh
+=7E5D dispatch return code (table 7E64h)
+
+@7E72
+| LCD line 2 "MESSAGE END = " + current message-end char (2Fh) as hex at EBh.
+| Expects P1 = page 2.
+
+@7E82
+| Build LCD line 1 of the ECHO setup (also menu-2 init, TBL_8467): "ECHO-" + IMMED-/BUF'D-
+| (7-byte entries at 7E2Ch by 2Eh bit0) + "ME=" + message-end char in hex, 0Fh end mark;
+| display state C1h = 51h.
+=7E82 "ECHO-" at line-1 buffer C2h
+=7E8A mode bit0: 0 IMMED, 1 BUF'D
+=7EA4 "ME=" label
+=7EAA message-end char 2Fh in hex at D3h
+=7EB4 display state C1h = 51h
+
+@7EDF
+| ECHO setup acceptance check (TBL_8417[2]), run when RUN is pressed. IMMED echo with a sync
+| or BOP protocol (setup byte 2 bits 0-1 nonzero) needs full duplex (setup byte 0 low nibble
+| = 0); otherwise status message 0Ah "SYN/BOP NOT FDX" is posted and the start is refused
+| (ERROR_BEEP_AND_RETURN). On success 22h.5 is set (?: initial "receiving" state).
+=7EE2 BUF'D: always allowed
+=7EE5 protocol: 0 = async -> ok
+=7EEA line: 0 = full duplex -> ok
+=7EEF error 0Ah: SYN/BOP NOT FDX
+
+@7EF7
+| ECHO run screen: previous page (low nibble of page-2 2Ch, 0..2, wraps 0 -> 2).
+
+@7F0C
+| ECHO run screen: next page (2Ch low nibble + 1, wraps 2 -> 0).
+
+@7F1E
+| Unreferenced single RET (dead code (?)).
+
+@7F1F
+| ECHO run-screen loop (TBL_83EF[2]): draw the page (ECHO_SHOW_PAGE), yield to the key loop,
+| dispatch the key (bit7 cleared) through table 7F2Dh: 3 clear, 5 redraw, 6/7 page -/+,
+| 8/9 scroll, 10 RUN; others invalid.
+=7F22 wait for a key
+=7F25 key index = code & 7Fh
+
+@7F43
+| ECHO clear key: MENU_REDISPATCH (re-runs the mode's clear/init) and redraw.
+
+@7F48
+| ECHO page back; on the data page with previous key 85h the data view goes to the oldest
+| data instead (as MON_KEY_PAGE_PREV).
+=7F4E not data page -> previous page
+
+@7F61
+| ECHO page forward; on the data page with previous key 85h the view goes to the newest data.
+=7F67 not data page -> next page
+
+@7F7A
+| ECHO scroll key: move the capture view by +1 (CAP_VIEW_SCROLL R7 = 01h). Unlike MON it does
+| not check the current page.
+
+@7F81
+| ECHO scroll key: R7 = FFh (back/start), then the common code at 7F7Ch.
+
+@7F85
+| Draw ECHO page 2Ch low nibble by jumping into the page dispatcher of XMIT_SHOW_RUN_PAGE
+| (32C3h): 0 captured data, 1 setup screen, 2 TIMER screen (?).
+
+@7F8E
+| Print the ECHO setup (TBL_847B[2]): setup line 1 ("ECHO-IMMED-ME=hh"), newline, then the line
+| parameters (PRINT_SETUP_LINE_PARAMS).
+
+@7F9B
+| Print the ECHO results (TBL_848F[2]): only the captured data buffer, then a newline.

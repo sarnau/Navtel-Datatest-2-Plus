@@ -1,0 +1,7 @@
+# added by the main session (helper found while commenting)
+@423B
+| Converts four hex ASCII characters into two bytes by calling HEX_ASCII2_TO_BYTE twice.
+| In:  R0 -> 4 ASCII hex digits (XRAM, current page), R1 -> destination (XRAM).
+| Out: two bytes stored @R1, R0 += 4, R1 += 2. Invalid digits are converted as 0.
+=423B first byte (chars 1-2)
+=423E second byte (chars 3-4)

@@ -1,0 +1,3 @@
+low  ROM: 28867 code bytes (0 heuristic) of 32674 used
+high ROM: 15327 code bytes (64 heuristic) of 18729 used
+instructions: 21385, labels: 3463, word jump tables: 56

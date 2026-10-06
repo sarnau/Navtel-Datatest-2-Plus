@@ -1,0 +1,211 @@
+# XRAM page 1, page 3 and pages 4-31 (everything except pages 0 and 2)
+# Part file for tools/ram (see BRIEF.md). Verified against the code; unsure items marked (?).
+# Pointer convention used throughout: a "paged pointer" is 2 bytes, offset first, then the
+# P1 value of the page (E0h + page), e.g. 00h,E4h = page 4 offset 00h. Pointers advance by
+# incrementing the offset and, on carry, the page byte (so they run straight across pages).
+
+AREA  XMAP  Data-RAM page map (8 KB, P1 = E0h + page)
+| Page 00h      : printer/transfer work area (HEX records 00h-36h, print state 56h-61h, buffers) - other part
+| Page 01h      : system state: user-message pointer table, capture pointers, trap setup, task
+|                 resume slots and timers, status/beep queues, message descriptors, BCD maths
+|                 scratch and user-message editor variables (AREA P01)
+| Page 02h      : per-menu setup records 00h-A8h, key/edit/LCD variables B0h-FFh - other part
+| Page 03h      : POLL setup (00h-4Ch), SCC shadow registers (4Dh-66h), run-time state of the
+|                 engines (67h-7Dh), result counters (7Eh-97h), text buffer / saved run state
+|                 (98h-D4h), saved OUTPUT record / error history (F0h-FFh) (AREA P03)
+| Pages 04h-07h : user message text, 1024 bytes E4:00h-E7:FFh (AREA UMSG)
+| Page 08h      : capture ring buffer start (non-POLL modes); in POLL mode the poll station
+|                 counters (AREA PSTN), capture then starts at page 09h offset 02h
+| Pages 08h-1Fh : monitor capture ring buffer, 3-byte records (AREA CAP)
+| Battery backed: COLD_INIT_DATA_RAM clears all 32 pages only when the signature 01:54h is
+| missing. INPUT/OUTPUT transfer either pages 01h-07h ("setups") or 01h-1Fh (AREA IOIMG).
+| Page 00h is never transferred. COLD_START uses 08:00h for the page 0 / page 8 alias test.
+
+AREA  P01  Page 1 - system state
+| 00h-21h user message pointer table (17 paged pointers), 22h-31h repeat counts, 42h-51h code
+| types, 52h/53h current message / live display code, 54h/55h AA 55 signature, 56h-5Dh capture
+| pointers, 5Eh-61h run/trap state, 62h-81h task resume addresses, 82h-A0h task timers,
+| A1h-AFh status-message and beep queues, B0h/B1h key auto-repeat, B2h-C3h three 6-byte
+| user-message descriptors, C4h-EDh POLL expected-response descriptors, E2h-FFh BCD maths
+| scratch (time-shared with the descriptors above in other modes) and F4h-FCh user-message
+| editor variables (time-shared with the BCD scratch). WARM_INIT_RAM clears 62h-FFh at every
+| start; 00h-61h are battery backed. A message descriptor (built by USER_MSG_GET_DESC, used by
+| USER_MSG_NEXT_BYTE, always in page 1) is: +0/+1 read pointer, +2/+3 end pointer, +4 repeats
+| left, +5 message number.
+XRAM  01:00  P1_UMSG_PTR_TBL  34  ; 17 paged pointers: entry n (00h+2n) = start of user message n (0-15), entry n+1 = its end; COLD_INIT_DATA_RAM writes E4h into the page bytes 01h,03h..21h (all messages empty at E4:00h); USER_MSG_INSERT/DELETE_BYTE shift all entries after the current message
+FIELD 01:20  P1_UMSG_BUF_END  2  ; entry 16 = end of the used message text (offset, page); E7FFh = buffer full (USER_MSG_INSERT_BYTE refuses)
+XRAM  01:22  P1_UMSG_REPEAT  16  ; repeat count of message n at 22h+n (one digit 0-9, field "REPEAT: n TIMES"); copied into descriptor +4, decremented by USER_MSG_NEXT_BYTE / trap compare
+XRAM  01:32  P1_UNUSED_32  16  ; no reference found (would be repeat counts of messages 16-31) (?)
+XRAM  01:42  P1_UMSG_CODE  16  ; code type of message n at 42h+n: low nibble = choice of list 1769h (0 ASCII,1 EBCDIC,2 EBCD,3 BAUDOT, 4 usr (?)), high nibble = usr digit; USER_HEADER_BUILD uses low nibble+1 = display code numbering of 01:53h
+XRAM  01:52  P1_UMSG_CUR  1  ; current user message 0-15 (field "MESSAGE NUMBER=x", USER_STORE_MSG_NUMBER)
+XRAM  01:53  P1_DISP_CODE  1  ; live display code of the running menu = copy of setup byte 0Bh (RUN_KEY_START, SETUP_CODE): low nibble 0 HEX,1 ASCII,2 EBCDIC,3 EBCD,4 BAUDOT,5 usr; high nibble = usr digit; run key 8 cycles the low nibble 0..5; low nibble 0 = hex capture view (5 records/line), else characters (16/line)
+XRAM  01:54  P1_SIGNATURE  2  ; battery-RAM signature AA 55 (MAIN_INIT checks, WARM_INIT_RAM writes, DIAG_RAM_TEST/DIAG_MASTER_RESET destroy it -> cold init)
+XRAM  01:56  P1_CAP_OLDEST  2  ; capture: paged pointer to the oldest record (buffer start E8:00h, E9:02h in POLL; after a wrap the record after the write pointer, CAP_FREEZE_VIEW)
+XRAM  01:58  P1_CAP_NEWEST  2  ; capture: paged pointer to the newest record (write pointer at stop, CAP_FREEZE_VIEW); scroll-forward limit
+XRAM  01:5A  P1_CAP_VIEW  2  ; capture: paged pointer of the view record (CAP_RENDER_LCD draws right-to-left from it; CAP_VIEW_SCROLL / GOTO_START / GOTO_END move it; TASK_RUN_UPDATE sets it to the live write pointer 42h/43h)
+XRAM  01:5C  P1_CAP_TRIGGER  2  ; capture: paged pointer of the trigger record (TRAP_TRIGGER / user-trap match); cursor is placed on it, printed with marker
+XRAM  01:5E  P1_RUN_SAVED  1  ; 0 = test running/capture live (CAP_INIT); 1 = results frozen and iRAM saved to page 3 98h (CAP_FREEZE_VIEW); non-zero at power-up -> RESUME_SAVED_IRAM restores the run state
+XRAM  01:5F  P1_TRAP_SETUP  1  ; TRAP screen: bits0-1 position 0 OFF,1 POS,2 CTR,3 PRE (post-trigger count 37h/38h); bits4-6 condition 0 ERROR,1 E1M,2 E1S,3 SYLOS,4 user (bit6 = user message trap) -> mask 2Ch via TRAP_COND_MASK_TBL
+XRAM  01:60  P1_TRAP_USR_MSG  1  ; low nibble = user message number of the "user" trap condition (TRAP_EDIT_CONDITION); TRAP_SCREEN_ACCEPT copies 5Fh into it (looks like a bug) (?)
+XRAM  01:61  P1_RUN_MENU  1  ; menu (= mode) of the started/last test (RUN_KEY_START); restored into 31h by RUN_STOP; 1 at first start; 4/5 -> software reset after PRINT
+XRAM  01:62  P1_TASK_RESUME  32  ; resume address of task n at 62h+2n (low byte first, 16 tasks); reloaded from TASK_ENTRY_TBL by WARM_INIT_RAM and TASK_EXIT, saved by TASK_SUSPEND
+XRAM  01:81  P1_TASK_TMR_FAST  16  ; 1 ms timer of task n at 81h+n (TASK_SLEEP_MS); only 82h-90h (tasks 1-15) are decremented by TASK_TICK - 81h is also the high byte of task 15's resume address
+XRAM  01:91  P1_SCHED_RR_IDX  1  ; round-robin index of the scheduler for tasks 8-15 (8..15, & 7 used); doubles as the unused slow timer of task 0
+XRAM  01:92  P1_TASK_TMR_SLOW  15  ; 128 ms timer of task n at 91h+n, n = 1-15 (TASK_SLEEP_128MS), decremented every 128 ticks
+XRAM  01:A1  P1_MSGQ_COUNT  1  ; status-message queue: number of entries (0-4); MSG_QUEUE_PUSH/REMOVE; TASK_LCD_REFRESH shows msg16 8080h+16*code of A2h on line 2; battery low inserts 1Ah in front
+XRAM  01:A2  P1_MSGQ  4  ; status-message codes (A2h = shown one); KBD_KEY_TASK removes A2h on a key
+XRAM  01:A6  P1_BEEPQ_COUNT  1  ; beep queue: number of requests (0-8), BEEP_REQUEST appends, TASK_BEEPER pops
+XRAM  01:A7  P1_BEEPQ  8  ; beep requests: bits0-5 duration x128 ms, bit6 continuous tone, bit7 repeat until next request
+XRAM  01:AF  P1_BEEP_CUR  1  ; request being played (TASK_BEEPER); bit6/bit7 = repeat it when the queue is empty (alarm). Note: ALARM/TIMER setup AEh/AFh is page 2, not page 1
+XRAM  01:B0  P1_KEYREP_CNT  1  ; key auto-repeat: 1 ms polls while a key is held (0..8), reset on release (TASK_KEY_REPEAT, ISR_INT1_KEYBOARD)
+XRAM  01:B1  P1_KEYREP_INTV  1  ; key auto-repeat interval in ms: F8h at first, -8 per repeat, minimum 40h
+XRAM  01:B2  P1_TRAP_DESC  6  ; descriptor of the user-trap message (CAP_INIT, msg 60h): B2/B3 next expected char, B4/B5 end, B6 repeats left, B7 message number; compared by CAP_STORE_*_FORCE (80h = wildcard)
+XRAM  01:B8  P1_TX_DESC  6  ; descriptor of the message being transmitted (BERT user pattern, POLL poll/ACK, XMIT user msg); BCh repeat count, BDh message number (reloaded at message end by the BERT Tx ISRs)
+XRAM  01:BE  P1_RX_DESC  6  ; descriptor of the expected receive message (BERT user-pattern compare, POLL slave expected poll); TASK_LCD_REFRESH writes 03h into BEh by mistake (MOVX @DPTR at AB77h, DPTR still F8BEh) (?)
+XRAM  01:C4  P1_POLL_COND_DESC  42  ; POLL master: one expected-response descriptor per condition n at C4h+6n (n < 7, msg = page 3 44h+n low nibble, POLL_LOAD_MSGS); iRAM 52h points into it, page 3 6Ch = last one
+XRAM  01:E2  P1_BCD_DIVIDEND  5  ; BERT_PAGE_ERROR_RATES: BCD errors (block errors 3->4 bytes, bit errors 4->5 bytes) = dividend of BCD_DIVIDE (overlaps P1_POLL_COND_DESC, other mode)
+XRAM  01:E8  P1_BCD_DIVISOR  5  ; BCD blocks/bits received = divisor of BCD_DIVIDE
+XRAM  01:EE  P1_BCD_BINWORK  4  ; CONV_BIN24_TO_BCD / CONV_BIN_IRAM_TO_BCD: copy of the binary value (LE), reduced by repeated subtraction
+XRAM  01:F2  P1_UNUSED_F2  2  ; no reference found (?)
+XRAM  01:F4  P1_BCD_DIGITS  12  ; packed BCD result (LSB first) of the conversions / BCD_DIVIDE quotient (written downwards from F8h/F9h), then unpacked to ASCII digits up to FFh by CONV_BCD_UNPACK_ASCII
+XRAM  01:F4  P1_UEDIT_END  2  ; user-message editor (same bytes, time-shared): paged pointer to the end of the current message (USER_EDIT_LOAD_PTRS; +-1 on insert/delete)
+XRAM  01:F6  P1_UEDIT_START  2  ; editor: paged pointer to the message start
+XRAM  01:F8  P1_UEDIT_CURSOR  2  ; editor: paged pointer of the byte under the cursor
+XRAM  01:FA  P1_UEDIT_WINDOW  2  ; editor: paged pointer of the first byte shown on line 2
+XRAM  01:FC  P1_UEDIT_SHOWN  1  ; editor: number of bytes shown on line 2 = min(5, end - window)
+
+AREA  P03  Page 3 - POLL setup, SCC shadows, engine state, result counters
+| 00h-4Ch POLL simulator setup (edited in the POLL menu, kept with the setups); 4Dh-66h shadows of
+| the SCC write registers: SETUP_APPLY_LINE_CONFIG builds them from the current setup record,
+| SCC_LOAD_FROM_SHADOWS writes them (odd channel = SCC channel A = TD in MON, even = channel B = RD),
+| run-time code updates single bits and rewrites the register. Byte order per channel:
+| WR4, WR1, WR2, WR3, WR5, WR6, WR7, WR10, WR11, WR12, WR13, WR14, WR15. 67h-7Dh engine state
+| (many bytes time-shared between BERT, POLL and XMIT), 7Eh-97h result counters (BERT_CLEAR_RESULTS
+| clears 7Eh-93h, MON_CLEAR_COUNTERS 8Eh-93h). 98h.. text buffer during a test / saved iRAM after
+| a stop. Pages 1-7 are sent by OUTPUT "setups", so all of page 3 travels with the setups.
+XRAM  03:00  P3_POLL_SLAVE_ID  2  ; POLL slave: own station ID, two bytes (field "SLAVE ID = xx-xx", HEX2_TO_PAGE3)
+XRAM  03:02  P3_POLL_STN_IDS  64  ; POLL master: ID of station n (0-31) at 02h+2n, two bytes (field "STN nn ID = xx-xx"); substituted for token 8Fh in messages (copied to page 0 for the compare)
+XRAM  03:42  P3_POLL_MSGS  1  ; low nibble = POLL MSG user message (master: sent poll; slave: expected poll), high nibble = ACK MSG (slave: response) (POLL_LOAD_MSGS)
+XRAM  03:43  P3_POLL_ERR_MSGS  1  ; low nibble = "IF T.O. TX usr x", high nibble = "IF ComEr Tx usr x" message; equal to the poll msg = feature off (21h.2 / 21h.4)
+XRAM  03:44  P3_POLL_CONDS  7  ; condition n at 44h+n: high nibble = IF usr (message received), low nibble = TX usr (message to send / expected response descriptor C4h+6n)
+XRAM  03:4B  P3_POLL_NUM_COND  1  ; bits0-2 = number of conditions - 1 ("#OF CONDITIONS=n", 1..7)
+XRAM  03:4C  P3_POLL_RXTX_DELAY  1  ; "RxTxDELAY" 0-255: delay before each poll / response, executed as 10 x TASK_SLEEP_MS(value) (so x10 ms, screen says mS) (?)
+XRAM  03:4D  P3_SCC_E_WR4  1  ; even ch WR4: bits7-6 clock x1/x16/x32/x64, 5-4 sync mode (00 mono,10h bi,20h SDLC,30h ext), 3-2 stop bits (44h/48h/4Ch = 1/1.5/2 at x16), bit1 even parity, bit0 parity enable
+XRAM  03:4E  P3_SCC_E_WR1  1  ; even ch WR1: 13h Rx int on all chars + Tx int + ext int, 17h also parity = special condition, 11h (MON) Rx all + ext
+XRAM  03:4F  P3_SCC_E_WR2  1  ; even ch WR2 interrupt vector (00h)
+XRAM  03:50  P3_SCC_E_WR3  1  ; even ch WR3: bits7-6 Rx bits/char (10h/90h/50h/D0h = 5/6/7/8 + hunt), D8h BOP (+CRC), bit0 Rx enable (SCC_RX_ENABLE/DISABLE_EVEN)
+XRAM  03:51  P3_SCC_E_WR5  1  ; even ch WR5: bit7 DTR, bits6-5 Tx bits/char (04h/44h/24h/64h, 61h BOP), bit3 Tx enable, bit2 CRC-16, bit1 RTS, bit0 Tx CRC enable
+XRAM  03:52  P3_SCC_E_WR6  1  ; even ch WR6: sync char 1 / SDLC address (SCC_SHADOW_SET_SYNC)
+XRAM  03:53  P3_SCC_E_WR7  1  ; even ch WR7: sync char 2 / SDLC flag 7Eh
+XRAM  03:54  P3_SCC_E_WR10  1  ; even ch WR10: CRC preset, abort/flag on underrun, sync size
+XRAM  03:55  P3_SCC_E_WR11  1  ; even ch WR11: clock source (int BRG / ext), SCC_SHADOW_SET_WR11_WR14
+XRAM  03:56  P3_SCC_E_WR12  1  ; even ch WR12: baud-rate time constant low (SCC_SHADOW_SET_TC_EVEN)
+XRAM  03:57  P3_SCC_E_WR13  1  ; even ch WR13: baud-rate time constant high
+XRAM  03:58  P3_SCC_E_WR14  1  ; even ch WR14: BRG enable/source, DPLL; SCC_LOAD_FROM_SHADOWS keeps bits0-4 and sets bit5
+XRAM  03:59  P3_SCC_E_WR15  1  ; even ch WR15 ext/status IE: bit3 DCD IE, bit5 CTS IE (SCC_DCD/CTS_IE_ON_EVEN), 0 = none
+XRAM  03:5A  P3_SCC_O_WR4  1  ; odd ch WR4 (same coding as 4Dh)
+XRAM  03:5B  P3_SCC_O_WR1  1  ; odd ch WR1
+XRAM  03:5C  P3_SCC_O_WR2  1  ; odd ch WR2 vector (00h)
+XRAM  03:5D  P3_SCC_O_WR3  1  ; odd ch WR3, bit0 Rx enable (SCCO_RX_ENABLE_DTR_ON / SCC_RX_DISABLE_ODD)
+XRAM  03:5E  P3_SCC_O_WR5  1  ; odd ch WR5, bit7 DTR (raised by SCCO_RX_ENABLE_DTR_ON or after the delay by TASK_DTR_DELAY), bit3 TxEn, bit1 RTS
+XRAM  03:5F  P3_SCC_O_WR6  1  ; odd ch WR6 sync char 1 / address (reloaded after Tx shutdown)
+XRAM  03:60  P3_SCC_O_WR7  1  ; odd ch WR7 sync char 2 / flag
+XRAM  03:61  P3_SCC_O_WR10  1  ; odd ch WR10 (bit2 toggled by the BOP Tx code)
+XRAM  03:62  P3_SCC_O_WR11  1  ; odd ch WR11 clock source
+XRAM  03:63  P3_SCC_O_WR12  1  ; odd ch WR12 time constant low (SCC_SHADOW_SET_TC_ODD)
+XRAM  03:64  P3_SCC_O_WR13  1  ; odd ch WR13 time constant high
+XRAM  03:65  P3_SCC_O_WR14  1  ; odd ch WR14 (bit5 set on load)
+XRAM  03:66  P3_SCC_O_WR15  1  ; odd ch WR15 ext/status IE: bit3 DCD, bit5 CTS
+XRAM  03:67  P3_RTSCTS_DLY_HI  1  ; copy of setup bytes 09h/0Ah ("RTS/CTS = nnnnn mS", parsed by RTSCTS_STORE) made by SETUP_APPLY_LINE_CONFIG; high byte: TASK_DTR_DELAY waits 68h ms + 67h x 255 ms, then sets DTR (odd WR5 bit7); both 0 = DTR at once
+XRAM  03:68  P3_RTSCTS_DLY_LO  1  ; low byte of that delay (ms)
+XRAM  03:69  P3_DTR_DLY_CNT  1  ; TASK_DTR_DELAY loop counter (copy of 67h)
+XRAM  03:6A  P3_EVENTS  1  ; ISR -> task event bits (BERT): bit0 Tx block done (SCC_x_TX_SHUTDOWN), bit1 block/end received, bit3 sync lost - waiting for resync (keeps T1 running), bit4 char received (511T resync aid) (?); cleared by BERT_START_INIT / BERT_HDX_TASK
+XRAM  03:6B  P3_PAD_COUNT  1  ; trailing pad counter of a transmitted block, 4 -> 1 (SCC_x_TX_END_OF_BLOCK); 1 = last pad, drop RTS; set to 4 by SETUP_APPLY_LINE_CONFIG
+XRAM  03:6C  P3_T1_TICKS  1  ; BERT: ISR_TIMER1_50MS divider, 20 x 50 ms = 1 s (BERT_START_CHECK). POLL (T1 off): offset of the last condition descriptor (C4h+6*4Bh) in page 1 (POLL_START, POLL_RX_MATCH_MSG)
+XRAM  03:6D  P3_TEXT_PTR  1  ; BERT/XMIT: start of the text buffer (98h; XMIT char set: rotating window start) reloaded into 51h. POLL: descriptor offset of the condition that matched (POLL_RX_MATCH_MSG)
+XRAM  03:6E  P3_BLK_LEN_LO  1  ; BERT: Tx block length low (reload of 50h, +1/+2 for sync prefix); XMIT: char-set length. POLL: copy of the matched descriptor offset (?)
+XRAM  03:6F  P3_BLK_LEN_HI  1  ; BERT: Tx block length high (51h reload for PRBS / user pattern). POLL: descriptor offset to start matching with (C4h, POLL_START / POLL_TASK)
+XRAM  03:70  P3_RX_TEXT_START  1  ; BERT FOX/FOXT: Rx compare start in the text buffer (98h/99h/9Ah, reload of 4Eh). POLL: 1 at start, then copy of 6Eh (?)
+XRAM  03:71  P3_RX_BLK_LEN_LO  1  ; BERT: receive block length low (reload of 4Bh; also 4Dh/52h)
+XRAM  03:72  P3_RX_BLK_LEN_HI  1  ; BERT: receive block length high (reload of 4Ch / 96h / 95h)
+XRAM  03:73  P3_ERRINS_LIMIT  2  ; BERT user pattern: last position (block length - 2, 16 bit) where an "insert error" request may flip a bit (ISR_SCC_TX_*_BERT)
+XRAM  03:75  P3_BERT_UMSG_75  2  ; BERT_START_INIT, user msg in sync mode: count derived from the message (SYN/STX/ETX scan); no reader outside BERT_START_INIT found (?)
+XRAM  03:77  P3_RUNLEN_COPY  3  ; copy of the 3-byte block/cycle count from DEC_MAX_3BYTE_TBL (also loaded into iRAM 55h-57h); write-only (?)
+XRAM  03:7A  P3_BLK_TIME  1  ; duration of the last transmitted block in 1 ms ticks (difference of 33h, mod 256) -> turnaround delay in BERT_HDX_TASK
+XRAM  03:7B  P3_BLK_TIME_REF  1  ; value of the 1 ms prescaler 33h at the previous block end
+XRAM  03:7C  P3_RX_TO_SECS  1  ; BERT half duplex: receive time-out seconds left (setup byte 0Fh)
+XRAM  03:7D  P3_RX_TO_TICKS  1  ; BERT half duplex: 5 ms ticks per second, C8h (200) -> 0
+XRAM  03:7E  P3_ERRD_SECS  3  ; BERT "ERR'D SEC": seconds with errors (24h.1); ISR_TIMER1_50MS increments only 7Eh/7Fh, display reads 24 bit
+XRAM  03:81  P3_EFREE_SECS  3  ; BERT "ERFREE SEC": error-free seconds, 24 bit (ISR_TIMER1_50MS)
+XRAM  03:84  P3_BCC_ERRS  3  ; "BCC ERRORS": 24-bit count of CRC errors (SCC special Rx, RR1 bit6) and BCC errors (BERT Rx ISRs)
+XRAM  03:87  P3_FRAME_ERRS  3  ; "FRAME ERRS": 24-bit framing/break error count (CNT_FRAME_BREAK_ERR_INC)
+XRAM  03:8A  P3_TIMEOUTS  2  ; "TIME OUTS": receive time-outs of the half-duplex BERT (BERT_HDX_TASK), 16 bit
+XRAM  03:8C  P3_SYNC_LOST  1  ; "SYNC LOST": pattern sync losses found by TASK_BERT_RX_COMPARE (8 wrong chars in a row)
+XRAM  03:8D  P3_NO_SYNC  1  ; "NO SYNC": bit-sync losses in the BERT Rx ISRs (sync LED off, error LED on)
+XRAM  03:8E  P3_CNT_A  3  ; BERT "BLKS RECD" (24 bit) / MON "TD BCC ERR" (odd channel, MON_ISR_A_*) - time-shared
+XRAM  03:91  P3_CNT_B  3  ; BERT "BLK ERRS" (24 bit) / MON "RD BCC ERR" (even channel, MON_ISR_B_*)
+XRAM  03:94  P3_PRBS_SYNC_STEP  1  ; BERT: resync progress while reloading the PRBS LFSR from received chars (0..2/3 depending on pattern) (?)
+XRAM  03:95  P3_TX_BLK_CNT_HI  1  ; BERT: high byte of the block char counter (copy of 72h/4Ch, user pattern / HDX) (?)
+XRAM  03:96  P3_RX_BLK_CNT_HI  1  ; BERT: high byte of the receive block char counter (low byte iRAM 4Bh)
+XRAM  03:97  P3_BIT_OFFSET  1  ; BERT Rx ISRs: bit offset of the character alignment found when bit sync was acquired
+XRAM  03:98  P3_TEXT_BUF  88  ; during a test: BERT FOX/FOXT/fixed text (optional sync prefix 98h/99h) or XMIT character set (up to 95 chars, to F6h), read via 51h/6Dh
+XRAM  03:98  P3_SAVE_IRAM  48  ; after a stop: copy of internal RAM 34h-63h (CAP_FREEZE_VIEW), restored at power-up by RESUME_SAVED_IRAM when 01:5Eh is set
+XRAM  03:C8  P3_SAVE_BITS  13  ; after a stop: copy of the flag bytes 20h-2Ch (21h.5/21h.7 cleared on restore)
+XRAM  03:F0  P3_SAVE_OUTREC  16  ; INPUT/OUTPUT run: saved menu-8 OUTPUT setup record (page 2 80h-8Fh), IO_RUN_PREPARE / IO_RESTORE_OUTPUT_REC
+XRAM  03:F8  P3_ERR_HISTORY  8  ; BERT: ring of the last 8 error patterns (received XOR expected), index iRAM 53h (F8h-FFh), TASK_BERT_RX_COMPARE
+
+AREA  UMSG  Pages 04h-07h - user message text
+| 1024 bytes E4:00h-E7:FFh hold the 16 user messages back to back, message n from pointer 01:00h+2n
+| to 01:02h+2n. Inserting a byte (USER_MSG_INSERT_BYTE) moves everything up to E7:FEh by one and
+| increments all later pointers; refused when the end pointer is E7FFh or the message is longer
+| than 998 bytes. Deleting moves the rest down to the end of page 7. Bytes are raw codes; in POLL
+| messages 8Fh = station-ID token, in trap/POLL compares 80h = any char.
+XRAM  04:00  USRMSG_TEXT  1024  ; user message text, pages 04h-07h (E4:00h-E7:FFh)
+
+AREA  PSTN  Page 08h - POLL station counters (POLL mode only)
+| 32 records of 8 bytes, record n at 08:00h+8n (n = station 4Fh), four 16-bit little-endian words,
+| incremented by POLL_STN_CNT_INC (R0 = word offset), cleared by POLL_CLEAR_RESULTS (whole page).
+| Slave mode uses record 0 only. ALARM_CHK_ERR_POLL fires when word +2 or +6 of any station is
+| non-zero. Because this page is in use the POLL capture buffer starts at 09:02h.
+XRAM  08:00  PSTN_RECORDS  256  ; 32 x 8-byte station records (fields below for station 0)
+FIELD 08:00  PSTN_GOOD  2  ; +0 "GD": good responses (master) / "RX": polls received (slave)
+FIELD 08:02  PSTN_COMERR  2  ; +2 "C": communication errors (?) - no incrementing code found
+FIELD 08:04  PSTN_UM  2  ; +4 "UM": response time-out after data was received (garbled / unexpected message)
+FIELD 08:06  PSTN_TO  2  ; +6 "TO": time-out with nothing received (receiver switched off)
+
+AREA  CAP  Pages 08h-1Fh - monitor capture ring buffer
+| 3-byte records: +0 status (bit0 slot 1 valid, bit1 slot 2 valid, bit2/bit3 FIGS shift state of
+| slot 1/2 for 5-level codes), +1 slot 1 = char of the odd channel (SCC ch A, TD / "pin 2"),
+| +2 slot 2 = char of the even channel (ch B, RD / "pin 3"); char CEh = BOP end-of-frame marker.
+| Write pointer iRAM 42h/43h (offset, page byte), start 44h/45h; a record is reused until its slot
+| is taken, then +3. Non-POLL: E8:00h-FF:FFh = 2048 records; POLL: E9:02h-FF:FFh = 1962 records
+| (both end exactly at 1F:FFh). Wrap past page 1Fh -> start, 2Ch.5 set. CAP_INIT clears the area;
+| view/trigger pointers in page 1 56h-5Dh; CAP_PTR_NEXT/PREV wrap. USER_DEFINE_SELECTED copies
+| TD or RD chars into a user message.
+XRAM  08:00  CAP_BUF  6144  ; capture ring buffer, pages 08h-1Fh (non-POLL modes)
+XRAM  09:02  CAP_BUF_POLL  5886  ; capture ring buffer in POLL mode, 09:02h-1F:FFh
+
+AREA  IOIMG  INPUT/OUTPUT data-RAM image ranges
+| The image is sent/received as records ":10" + address (page byte E1h.., offset) + type + 16 data
+| bytes + bit-count checksum; the range descriptors (6 bytes, copied to page 0 30h-35h: pointer
+| 30h/31h, end 32h/33h) live in code. OUTPUT (HEX_OUTPUT_MAIN): page 2 8Eh (OUTPUT setup byte 0Eh)
+| non-zero -> HEX_OUT_RANGE_DESC B1ADh = E1:00h up to the wrap after FF:FFh (pages 01h-1Fh,
+| 7936 bytes: setups, messages, capture); zero -> B1B3h = E1:00h-E7:FFh (pages 01h-07h, the
+| "setups": page 1 state, page 2 setup records, page 3 POLL setup, user messages). INPUT
+| (HEX_INPUT_MAIN, HEX_IN_RANGE_DESC B08Bh) loads from E1:00h, records must be consecutive; the
+| image is complete when the load pointer reaches E8:00h or wraps to 00:00h (HEX_CHECK_EOF).
+| Page 0 is never part of the image.
+XRAM  01:00  IMG_SETUPS  1792  ; OUTPUT/INPUT "setups" image: pages 01h-07h (E1:00h-E7:FFh)
+XRAM  01:00  IMG_FULL  7936  ; OUTPUT/INPUT full image: pages 01h-1Fh (E1:00h-FF:FFh)
+
+# Summary
+# Items: 121 XRAM/FIELD lines in 7 AREAs (P01 41, P03 70 incl. 26 SCC shadow bytes, UMSG 1, PSTN 1+4 FIELD, CAP 2, IOIMG 2).
+# Layout: page 1 = pointer tables + scheduler + queues + descriptors; page 3 = POLL setup + SCC
+#  shadows + engine/result state; pages 4-7 user text; 8-1Fh capture (page 8 = POLL counters).
+# Time sharing: page 1 E2h-FFh (BCD maths vs. editor vs. POLL descriptors C4h-EDh), page 3 6Ch-72h
+#  (BERT vs. POLL vs. XMIT), 8Eh-93h (BERT blocks vs. MON BCC), 98h.. (text buffer vs. saved iRAM).
+# Findings: ALARM/TIMER setup AEh/AFh is page 2 (page 1 AEh/AFh = beep queue / current beep);
+#  page 3 4Ch delay is applied x10; TASK_LCD_REFRESH writes 01:BEh by mistake; TRAP_SCREEN_ACCEPT
+#  copies 5Fh into 60h; page 1 B4h/B5h is the trap message END (asm comment says start).
+# Open: 01:32h-41h and F2h/F3h unused?; page-8 word +2 never incremented?; page 3 75h/76h, 77h-79h
+#  write-only?; exact roles of 3:6Eh/70h in POLL and 94h/95h in BERT; 5th entry of code-type list 1769h.

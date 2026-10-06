@@ -1,0 +1,31 @@
+# Run-key handlers (entries of TBL_90B4), named after decoding RUN_KEY_XLAT with the panel photo.
+@904A
+| RUN key pressed while a test is running. In menu 5 (unused) it goes back to RUN_WAIT_KEY;
+| in BERT (menu 1) it clears 22h.5 and re-enters RUN_KEY_START after its first instruction,
+| restarting the test. In all other menus the key is invalid (beep).
+@905F
+| INSERT ERROR key while running: sets F_INSERT_ERROR (21h.7). The transmit engine (BERT/XMIT
+| pattern generator) consumes the flag and corrupts the next transmitted unit, so the far end
+| or a loop-back sees exactly one inserted error. Returns to RUN_WAIT_KEY.
+@9063
+| CODE (8) key while running: steps the live display code in page 1 53h (low nibble)
+| 0 HEX, 1 ASCII, 2 EBCDIC, 3 EBCD, 4 BAUDOT, 5 user table, wrapping 5 -> 0. It updates the
+| 5-level flags for the decoder: EBCD sets 25h.2, BAUDOT sets 25h.2+25h.3, others clear 25h.2.
+| The FIGS shift states of both channels (25h.0/25h.1) are reset.
+=9066 page 1 53h: display code
+=906B wrap after the user table (5)
+@9095
+| CLEAR key while running: MENU_REDISPATCH runs the per-menu "clear results" handler
+| (table 8453h), so the counters are zeroed without stopping the test.
+@909A
+| UP key while running: dispatches to the current menu's handler in RUNKEY_UP_TBL (839Fh),
+| typically "previous result page" (?); then waits for the next key.
+@90A5
+| DOWN key while running: per-menu handler from RUNKEY_DOWN_TBL (83B3h), typically (?)
+| "next result page".
+@90AA
+| LEFT key while running: per-menu handler from RUNKEY_LEFT_TBL (83C7h), e.g. (?) scroll the
+| capture/data view back.
+@90AF
+| RIGHT key while running: per-menu handler from RUNKEY_RIGHT_TBL (83DBh), e.g. (?) scroll the
+| capture/data view forward.

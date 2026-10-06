@@ -1,0 +1,161 @@
+# Names for entries 6800h-7FFFh (Datatest-II Plus V18.e)
+# SCC channel map (from WR9=19h: status-high vectors, so the vector index is V6V5V4 = bit-reversed
+# status-low code): SCC_VECTOR_TABLE blocks 8240 B-Tx, 8260 A-Tx, 8280 B-Rx, 82A0 A-Rx, 82C0 B-Ext,
+# 82E0 A-Ext, 8300 B-SpecRx, 8320 A-SpecRx; entry within block = mode 32h (0=MON,3=BERT,6=ECHO,9=POLL..).
+# Even SCC addresses (FD00,FD02..) = channel B = RD line; odd (FD01,FD03..) = channel A = TD line.
+
+# --- ECHO mode (32h=6) SCC interrupt handlers --------------------------------------------
+68FF  ECHO_ISR_B_SPECIAL_RX     ; ECHO, ch.B special Rx: RR1 overrun -> stop line (621E, 22h.6); EOF -> 3Fh.0; error reset, then Rx-char handler 67FF
+691F  ECHO_ISR_A_TX_EMPTY     ; ECHO, ch.A Tx buffer empty: send next buffered byte (6758/3D64) or, when done, end Tx (half duplex: WR15=0, turn line around via 632E)
+6961  ECHO_ISR_A_RX_CHAR      ; ECHO, ch.A Rx char: read char (3E3F), store in page-0 buffer @48h (+sync chars), echo/capture via A4A3, message-end (53h)/EOF handling
+6A61  ECHO_ISR_A_SPECIAL_RX     ; ECHO, ch.A special Rx: RR1 overrun -> stop line; EOF -> 3Eh.0; error reset, then ECHO_ISR_A_RX_CHAR
+
+# --- MON (monitor) setup menu, menu 0 ----------------------------------------------------
+6A81  MON_MENU                ; menu 0 "MON-": BOTH/ TD / RD selection (xram 0Ch bits0-1), SUPPRESS CHAR (0Ch.2 + byte 0Eh), SUPPRESS SYN? (0Ch.3)
+DATA  6ABF  6AE6  MON_FIELD1_TABLES ; return-key table (5 words), field descriptor 6AC9, strings "MON-","BOTH"," TD "," RD "
+6AE6  MON_FIELD_SUPPRESS_CHAR ; MON setup field 2: edit 2-hex-digit suppress character (line 2 "SUPPRESS CHAR=")
+6B2F  MON_FIELD_SUPPRESS_SYN  ; MON setup field 3: "SUPPRESS SYN?" N/Y -> xram 0Ch bit3
+DATA  6B54  6B7A  MON_FIELD3_TABLES ; return-key table, field descriptor 6B5E, "SUPPRESS SYN?" N/Y option strings
+6B7A  MON_PARSE_SUPPRESS_CHAR   ; parse hex digits at EBh into setup byte 0Eh and set 0Ch.2; two blanks -> clear 0Ch.2 (suppress off)
+6B9D  MON_SHOW_SETUP            ; build LCD line 1 "MON-" + BOTH/TD/RD + "-SUP=" + suppress char in hex (if enabled); also menu-0 init (TBL_8467)
+6BFB  MON_VALIDATE            ; menu-0 setup-accept check (TBL_8417): nothing to check, RET
+DATA  6BDA  6BFB  MON_SETUP_STRINGS ; "-SUP=", "SUPPRESS CHAR=" texts
+
+# --- MON run screens (results pages) -----------------------------------------------------
+6BFC  MON_PAGE_PREV             ; xram 0Fh low nibble (MON display page 0..7) - 1, wraps to 7
+6C11  MON_PAGE_NEXT             ; xram 0Fh low nibble + 1, wraps 7 -> 0
+6C1E  MON_DEAD_RET              ; lone RET (unreferenced) (?)
+6C1F  MON_RUN_SCREEN          ; MON run-screen loop (TBL_83EF[0]): show current page, wait for key, dispatch via 6C2D
+DATA  6C2D  6C43  MON_RUN_KEY_TABLE ; 11-word key table for the MON run screen (clear, page -, page +, scroll -, scroll +, exit)
+6C43  MON_KEY_CLEAR             ; clear key: reset all MON counters (6C8B) and redisplay
+6C48  MON_KEY_PAGE_PREV         ; previous page; on the data page (0) with key 85h held scroll the data buffer instead (2973)
+6C61  MON_KEY_PAGE_NEXT         ; next page; on the data page with key 85h held scroll data forward (295B)
+6C75  MON_KEY_PAGE_NEXT_1       ; tail of MON_KEY_PAGE_NEXT: MON_PAGE_NEXT and redisplay
+6C7A  MON_KEY_SCROLL_FWD        ; on data page 0: scroll the captured-data view by +1 (A7C1, R7=1)
+6C87  MON_KEY_SCROLL_BACK       ; on data page 0: scroll the captured-data view by -1 (A7C1, R7=FFh)
+6C8B  MON_CLEAR_COUNTERS        ; zero internal RAM 4Ah-63h (TD/RD bytes/frames/par/fra counters) and page3 8Eh-93h (BCC errs), then reset timer (78C0)
+6CA7  MON_SHOW_PAGE             ; show MON page (xram 0Fh): 0 data, 1 timer, 2 bytes, 3 frames, 4 par err, 5 bcc err, 6 fra err, 7 setup (TBL_6CB4)
+6CC4  MON_SHOW_BYTES            ; "TD BYTES =" / "RD BYTES =" from 4-byte counters 5Ch / 60h
+6CEB  MON_SHOW_FRAMES           ; "TD FRAMES =" / "RD FRAMES =" from 3-byte counters 56h / 59h
+6D12  MON_SHOW_PAR_ERR          ; "TD PAR ERR=" / "RD PAR ERR=" from counters 50h / 53h
+6D39  MON_SHOW_BCC_ERR          ; "TD BCC ERR=" / "RD BCC ERR=" from page-3 xram counters 8Eh / 91h
+6D72  MON_SHOW_FRA_ERR          ; "TD FRA ERR=" / "RD FRA ERR=" from counters 4Ah / 4Dh
+DATA  6D99  6E1B  MON_COUNTER_TEXTS ; two-line texts for the five MON counter pages
+
+# --- print helpers / MON print ------------------------------------------------------------
+6E1B  PRINT_LINEBUF_FLUSH       ; print R0 bytes of the page-0 xram line buffer (00h..), then R0 = 0 (R2 preserved)
+6E2A  XRAM_PAGE2_READ           ; A = page-2 xram byte @R1 (setup byte), P1 preserved
+6E33  PRINT_DISPBUF_BOTH        ; print LCD line 1 and line 2 buffers, each followed by newline
+6E40  MON_PRINT_SETUP         ; print MON setup (TBL_847B[0]): "MON-" BOTH/TD/RD, SUPPRESS CHAR= Y/N, SUPPRESS SYN? Y/N, line setup (A12C)
+6E9F  MON_PRINT_RESULTS       ; print MON results (TBL_848F[0]): bytes, frames, par/bcc/fra errors, then lead status (387B)
+
+# --- BERT half-duplex supervisor task ----------------------------------------------------
+6EC7  BERT_HDX_TASK             ; task 0Fh (2Fh.7, started by BERT start 14ED): half-duplex/simplex block cycle - wait for Tx done (6Ah.0), Rx timeout (7Ch/7Dh, setup byte 0Fh) counting TIME OUTS (p3 8Ah), block countdown 55h-57h, RxTx delay, line turnaround (632E/63AC/635D/650B) (?)
+
+# --- SCC transmit shutdown ----------------------------------------------------------------
+7237  SCC_A_TX_SHUTDOWN         ; ch.A: reset Tx int, wait all sent (RR1.0 async / RR0.2 + delay sync), clear TxEn then RTS (WR5), WR15=0, reload WR6, set 22h.5 and p3 6Ah.0
+7287  SCC_B_TX_SHUTDOWN         ; ch.B counterpart of SCC_A_TX_SHUTDOWN
+
+# --- MON mode (32h=0) SCC interrupt handlers ---------------------------------------------
+72D7  MON_ISR_B_TX_EMPTY      ; MON, ch.B Tx-empty vector: NOP, falls into MON_ISR_B_RX_CHAR
+72D8  MON_ISR_B_RX_CHAR       ; MON, ch.B (RD) Rx char: frame end -> RD FRAMES 59h, CRC err -> RD BCC p3 91h, parity -> RD PAR 53h; skip SYN (39h/3Ah) / suppress char (49h); capture (A518), RD BYTES 60h
+73B1  MON_ISR_B_EXT_STATUS    ; MON, ch.B ext/status: reset ext int; break/abort (RR0.7) while in frame -> RD FRA ERR 4Dh
+73D6  MON_ISR_B_SPECIAL_RX      ; MON, ch.B special Rx: overrun -> stop line; sync/BOP CRC error -> RD BCC + frame; async framing error -> RD FRA ERR 4Dh
+7445  MON_ISR_A_TX_EMPTY      ; MON, ch.A Tx-empty vector: NOP, falls into MON_ISR_A_RX_CHAR
+7446  MON_ISR_A_RX_CHAR       ; MON, ch.A (TD) Rx char: TD FRAMES 56h, TD BCC p3 8Eh, TD PAR 50h, SYN/suppress filtering, capture (A4A7), TD BYTES 5Ch
+751F  MON_ISR_A_EXT_STATUS    ; MON, ch.A ext/status: break/abort while in frame -> TD FRA ERR 4Ah
+7544  MON_ISR_A_SPECIAL_RX      ; MON, ch.A special Rx: overrun -> stop; CRC error -> TD BCC 8Eh + frame; async framing error -> TD FRA ERR 4Ah
+75B3  MON_LINE_PREPARE        ; mode-0 line prepare (835Dh table): set suppress-char (23h.3, 49h) / suppress-SYN (23h.1) flags, then common SCC init (145D)
+75E7  MON_START               ; mode-0 start (837Eh table): LEDs via latch, enable receivers per BOTH/TD/RD (WR3 Rx enable on B and/or A)
+
+# --- TIMER- screen ------------------------------------------------------------------------
+7632  TIMER_MENU                ; TIMER key handler (key table 8E90): show TIMER screen, edit start/stop condition fields
+7645  TIMER_FIELD_START       ; edit timer start condition (xram AFh low nibble: AUTO/E1M/E1S/E2M/E2S)
+76AD  TIMER_START_PREV_OPT      ; start field: previous option (min 0)
+76B5  TIMER_START_NEXT_OPT      ; start field: next option (max 4)
+76C0  TIMER_START_STORE_EXIT    ; store start option and leave the menu (8EF0)
+76C6  TIMER_START_STORE_STAY    ; store start option and re-edit the start field
+76CC  TIMER_STORE_START         ; xram AFh low nibble = option in FAh
+76DA  TIMER_START_STORE_MENU    ; store start option and re-enter current run menu (431D)
+76E0  TIMER_START_STORE_NEXT    ; store start option and go to the stop field
+76E3  TIMER_FIELD_STOP        ; edit timer stop condition (xram AFh high nibble)
+7746  TIMER_STOP_PREV_OPT       ; stop field: previous option
+774E  TIMER_STOP_NEXT_OPT       ; stop field: next option
+7759  TIMER_STOP_STORE_EXIT     ; store stop option and leave the menu
+775F  TIMER_STOP_STORE_STAY     ; store stop option and re-edit the stop field
+7765  TIMER_STORE_STOP          ; xram AFh high nibble = option in FAh
+7774  TIMER_STOP_STORE_PREV     ; store stop option and go back to the start field
+777A  TIMER_STOP_STORE_MENU     ; store stop option and re-enter current run menu (431D)
+7780  TIMER_KEY_CLEAR           ; clear key: AFh=0, elapsed 34h-36h=0, state 2Ah/2Bh=0, redisplay
+7791  TIMER_SHOW_LINE1          ; LCD line 1 "TIMER-" + start condition + "-" + stop condition
+77D6  TIMER_SHOW                ; line 1 + line 2 "   -00000mS-" elapsed time (34h-36h) and triggered start/stop labels (2Bh.6/2Bh.7); used by MENU_INIT_ALT
+DATA  7831  78C0  TIMER_TABLES  ; key tables 7831/7847, "TIMER-", AUTO/E1M/E1S/E2M/E2S texts, pointer/offset tables, line-2 template
+78C0  TIMER_RESET_ARM         ; clear elapsed time and state, sample E1/E2 (P3.4/P3.5) into 2Bh, arm start/stop states 2Ah from AFh
+78ED  TIMER_ARM_START_JTBL      ; LJMP table (stride 3) by start condition; entry 0 = AUTO
+78F0  TIMER_ARM_E1M             ; LJMP: start on E1 mark - clear 2Bh.3 if E1 already in that state
+78F3  TIMER_ARM_E1S             ; LJMP: start on E1 space
+78F6  TIMER_ARM_E2M             ; LJMP: start on E2 mark
+78F9  TIMER_ARM_E2S             ; LJMP: start on E2 space
+7926  TIMER_SET_E1_FLAG         ; entry of JMP @A+DPTR table 7925: SETB 2Bh.5 - only reachable via JMP @A+DPTR at 7924h with A=0: effectively dead code
+792B  TIMER_CLR_E1_FLAG         ; CLR 2Bh.5 - only reachable via JMP @A+DPTR at 7924h with A=0: effectively dead code
+792E  TIMER_SET_E2_FLAG         ; SETB 2Bh.4 - only reachable via JMP @A+DPTR at 7924h with A=0: effectively dead code
+7931  TIMER_CLR_E2_FLAG         ; CLR 2Bh.4 - only reachable via JMP @A+DPTR at 7924h with A=0: effectively dead code
+7934  TIMER_PRINT_LINE1         ; print timer setup line ("TIMER-start-stop")
+793E  TIMER_PRINT               ; print timer screen line 2 (elapsed time)
+
+# --- ALARM- screen ------------------------------------------------------------------------
+7948  ALARM_MENU              ; ALARM key handler (key table 8E90[4]): "ALARM-" ON/OFF (xram AEh.7) and condition (AEh low nibble)
+795E  ALARM_FIELD_ONOFF       ; edit ALARM OFF/ON field
+79A1  ALARM_FIELD_COND        ; edit alarm condition: ERROR / E1M / E1S / END / SYNLOSS
+7A06  ALARM_COND_PREV_OPT       ; condition field: previous option
+7A0F  ALARM_COND_NEXT_OPT       ; condition field: next option (max 4)
+7A1A  ALARM_COND_STORE_MENU     ; store condition and re-enter current run menu (431D)
+7A20  ALARM_COND_STORE_STAY     ; store condition and re-edit the field
+7A26  ALARM_COND_STORE_EXIT     ; store condition and leave the menu
+7A2C  ALARM_COND_STORE_PREV     ; store condition and go back to the ON/OFF field
+7A32  ALARM_STORE_COND          ; xram AEh low nibble = option in FAh
+7A40  ALARM_KEY_CLEAR         ; clear key: AEh = 0, redisplay
+7A47  ALARM_SHOW_LINE1          ; LCD line 1 "ALARM-" + OFF/ON + "-" + condition text
+DATA  7A7E  7AD1  ALARM_TABLES  ; key table, "ALARM-", ERROR/E1M/E1S/END/SYNLOSS texts, pointer and cursor-offset tables
+7AD1  ALARM_CHECK               ; if alarm ON and not yet fired (AEh.6), test the selected condition (TBL_7B78)
+7AE6  ALARM_CHK_ERROR         ; ERROR condition: per-menu error-counter check via TBL_7B82
+7AEE  ALARM_CHK_ERR_MON         ; MON: any FRA/PAR counter (4Ah-55h) or BCC counter (p3 8Eh-93h) nonzero -> fire
+7B0B  ALARM_CHK_ERR_BERT        ; BERT: any error counter (5Dh-63h, p3 84h-8Dh) nonzero -> fire
+7B28  ALARM_CHK_ERR_POLL      ; POLL: any per-station error count in page-8 table (32 stations x 8 bytes) nonzero -> fire
+7B49  ALARM_CHK_E1_MARK       ; fire when E1 (P3.5) high
+7B4D  ALARM_CHK_E1_SPACE      ; fire when E1 low
+7B51  ALARM_CHK_END           ; fire when the test has ended (22h.6)
+7B55  ALARM_CHK_SYNLOSS       ; fire on sync loss (2Dh.4)
+7B59  ALARM_FIRE              ; set AEh.6 (fired) and queue four beeps (8993)
+DATA  7B78  7B96  ALARM_CHECK_TABLES ; TBL_7B78 (by condition) and TBL_7B82 (by menu)
+7B96  ALARM_PRINT               ; print the ALARM setup line
+
+# --- character code tables -----------------------------------------------------------------
+DATA  7BA0  7C20  CODE_ASCII_DISPLAY_TBL ; 128 bytes: 7-bit ASCII -> LCD character (control codes -> glyphs), used by 1DC4
+DATA  7C20  7D20  CODE_EBCDIC_TO_ASCII_TBL ; 256 bytes EBCDIC -> ASCII/display
+DATA  7D20  7DA0  CODE_EBCD_TO_ASCII_TBL ; 2 x 64 bytes EBCD (lower/upper shift, bit6 = shift) -> ASCII
+DATA  7DA0  7DE0  CODE_BAUDOT_TO_ASCII_TBL ; 2 x 32 bytes Baudot letters / figures -> ASCII
+DATA  7DE0  7DF5  DEC_MAX_3BYTE_TBL ; 3-byte little-endian 9, 99, 999, 9999, 99999, 999999 (used by 4B20/B4FF)
+
+# --- ECHO setup menu, menu 2 --------------------------------------------------------------
+7DF5  ECHO_MENU               ; menu 2 "ECHO-": IMMED-/BUF'D- (xram 2Eh.0) and MESSAGE END = hex char (xram 2Fh)
+7E03  ECHO_FIELD_MODE         ; edit IMMED / BUF'D field
+7E42  ECHO_FIELD_MSG_END      ; edit "MESSAGE END =" hex character
+DATA  7E64  7E72  ECHO_MSGEND_KEY_TABLE ; return-key jump table for the message-end field
+7E72  ECHO_SHOW_MSG_END         ; LCD line 2 "MESSAGE END = " + hex char (2Fh)
+7E82  ECHO_SHOW_SETUP           ; LCD line 1 "ECHO-" + IMMED-/BUF'D- + "ME=" hex (also menu-2 init, TBL_8467)
+DATA  7EBA  7EDF  ECHO_STRINGS  ; "ECHO-", "MESSAGE END = ", "ME=" texts
+7EDF  ECHO_VALIDATE           ; menu-2 accept check (TBL_8417): IMMED echo with sync protocol and non-zero setup byte 0 -> error 0Ah; else set 22h.5
+7EF7  ECHO_PAGE_PREV            ; xram 2Ch low nibble (ECHO display page 0..2) - 1, wraps to 2
+7F0C  ECHO_PAGE_NEXT            ; xram 2Ch low nibble + 1, wraps 2 -> 0
+7F1E  ECHO_DEAD_RET             ; lone RET (unreferenced) (?)
+7F1F  ECHO_RUN_SCREEN         ; ECHO run-screen loop (TBL_83EF[2]): show page, wait for key, dispatch via 7F2D
+DATA  7F2D  7F43  ECHO_RUN_KEY_TABLE ; 11-word key table for the ECHO run screen
+7F43  ECHO_KEY_CLEAR            ; clear key: MENU_REDISPATCH (re-init), redisplay
+7F48  ECHO_KEY_PAGE_PREV        ; previous page, or scroll data back on page 0 with key 85h (2973)
+7F61  ECHO_KEY_PAGE_NEXT        ; next page, or scroll data forward on page 0 with key 85h (295B)
+7F7A  ECHO_KEY_SCROLL_FWD       ; scroll captured-data view +1 (A7C1)
+7F81  ECHO_KEY_SCROLL_BACK      ; scroll captured-data view -1 (A7C1)
+7F85  ECHO_SHOW_PAGE            ; show ECHO page (2Ch low nibble) via 32C3 (also TBL_8423 refresh entry)
+7F8E  ECHO_PRINT_SETUP          ; print ECHO setup line and line setup (A12C) (TBL_847B[2])
+7F9B  ECHO_PRINT_RESULTS      ; print ECHO results: lead status (387B) + newline (TBL_848F[2])

@@ -1,0 +1,156 @@
+# Names for entries A000h..FFFFh (code ends at C928h; C929h-FFFEh is FFh fill).
+# Mode numbers (31h, 32h = 3*31h), verified against the per-menu tables 843F/8467/83EF: 0 = MON, 1 = BERT, 2 = ECHO, 3 = POLL,
+# 9 = XMIT; 4/5/7 are empty slots (null handlers B31Ah/B31Bh). SCC: WR9 = 19h (status high,
+# so vector bits are reversed): even registers (FD00+2n) = channel B, odd = channel A.
+
+# --- line setup summary / parity strings / setup print ------------------------------------
+DATA  A02A  A059  PARITY_STR_TBL         ; FFh-separated " ODD ","EVEN ","MARK ","SPACE ","NONE " + field descriptor for the parity field
+A059  SETUP_SUMMARY_TO_LINE2             ; menu init: build the compact line summary in LCD line-2 buffer, e.g. "FT-8N-A1-I-09600" (duplex+DTE/DCE, level+parity, proto+stop, clock, speed)
+DATA  A11A  A12C  SETUP_SUMMARY_CHARS    ; "FHM" duplex, "OEMSN" parity, "A1SYBO" protocol, "8765" level letters
+A12C  PRINT_SETUP_LINE_PARAMS            ; print the line setup of menu 31h: DTE/DCE, LINE=, PROTO= (ASYN stop bits/BCC, SYNC, BOP NRZ/NRZI), CLOCK= INT/EXT + speeds, CODE=, LEVEL=, PARITY=
+A2F9  DPTR_ADD_A_MUL_B                   ; DPTR += A*B (index into a table of fixed-size entries)
+DATA  A305  A33F  LINE_PRINT_LABELS      ; "LINE = PROTO = CLOCK = CODE = PARITY = " + code-name offset table A32Ch, level chars A336h, parity offsets A33Ah
+
+# --- TRAP- screen (monitor trigger setup, page 1 5Fh/60h) ---------------------------------
+A33F  MENU_TRAP_SCREEN                   ; TRAP- setup screen (from TBL_8E90): shows TRAP-<pos>-<cond>, dispatches keys
+A355  TRAP_EDIT_POSITION                 ; field 1: trap position OFF/POS/CTR/PRE -> page 1 5Fh bits 0-1
+DATA  A392  A3B0  TRAP_POS_FIELD         ; field descriptor + "OFF ","POS ","CTR ","PRE "
+A3B0  TRAP_EDIT_CONDITION                ; field 2: trap condition ERROR/E1M/E1S/SYLOS/user -> page 1 5Fh high nibble (via 9B06h)
+DATA  A3F2  A404  TRAP_COND_TABLES       ; jump table (8EF0,A3B0,A3B0,A355,431D) + condition field descriptor (was SUB_A3F2)
+A404  TRAP_SCREEN_ACCEPT                 ; copy page 1 5Fh to 60h and redisplay the TRAP screen
+A414  TRAP_SHOW_LINE1                    ; build "TRAP-<pos>-<cond>" (user condition shows its hex digit) in LCD line-1 buffer
+DATA  A47C  A4A3  TRAP_STRINGS           ; "TRAP-", "ERROR"," E1M "," E1S ","SYLOS"," user"
+
+# --- monitor capture buffer (3-byte records: status, line-1 char, line-2 char; pages 08h-1Fh) ---
+A4A3  CAP_STORE_ODD_CH                   ; store char R6 (odd SCC channel = ch A) in the capture buffer slot 1 unless frozen (2Ch.6); FIGS/LTRS tracking for 5-level codes; trap compare
+A4A7  CAP_STORE_ODD_CH_FORCE             ; as CAP_STORE_ODD_CH without the freeze test; advances record ptr 42h/43h with wrap (2Ch.5), post-trigger count 37h/38h
+A514  CAP_STORE_EVEN_CH                  ; store char R6 (even SCC channel = ch B) in the capture buffer slot 2 unless frozen (2Ch.6)
+A518  CAP_STORE_EVEN_CH_FORCE            ; as CAP_STORE_EVEN_CH without the freeze test; user-trap sequence match (page 1 B2h..) on the channel selected by 24h.6
+A676  CAP_INIT                           ; test start: clear capture pages, set trap condition mask (2Ch), post-trigger count by position (37h/38h), buffer pointers 42h-45h/56h-5Bh, Baudot flags
+DATA  A771  A779  TRAP_COND_MASK_TBL     ; bit masks 01h..80h for trap condition -> 2Ch (was SUB_A771)
+A779  TRAP_TRIGGER                       ; trap fired: set 2Ch.7, trap output (latch 2Dh.5, TXD low), remember trigger position (page 1 5Ch); stop capture if no post-trigger count
+A7AE  CAP_STOP                           ; freeze capture (2Ch.6); in MON mode stop the test (21h.6/22h.6, 621Eh)
+A7C1  CAP_VIEW_SCROLL                    ; move the capture view (page 1 5Ah) by R7: FFh = to start, 01h = forward, else back; 5 (hex) or 16 (char) records per step
+A840  CAP_FREEZE_VIEW                    ; at stop: set view pointers around the trigger/end of capture, save internal RAM 34h-63h and 20h-2Ch to page 3 98h
+A8E6  CAP_RENDER_LCD                     ; render the capture window into both LCD line buffers (line 1 = odd ch, line 2 = even ch), hex or character mode, cursor at trigger
+AA0D  CAP_PTR_NEXT                       ; R4:R3 (page:offset) += 3 with wrap to buffer start (page 8, or 9:02 in POLL)
+AA26  CAP_PTR_PREV                       ; R4:R3 -= 3 with wrap to buffer end
+
+# --- tasks, LCD refresh, status message queue -------------------------------------------
+AA40  TASK9_TRAP_PULSE_END               ; task 9: sleep 2 ticks, then release the trap output (SETB TXD) and end
+AA4A  PRINT_TRAP_SETTING                 ; print the TRAP-<pos>-<cond> line
+AA54  TASK_LCD_REFRESH                   ; task D: copy LCD line buffers to the HD44780 char by char, show queued status messages (msg16 8080h), blink, battery-low check (P1.7), auto power-off (writes FCFFh and halts)
+ABEF  MSG_QUEUE_PUSH                     ; add status-message code A to the queue at page 1 A1h (count, max 4 entries)
+AC1C  MSG_QUEUE_REMOVE                   ; remove status-message code A from the queue at page 1 A1h; A = FFh clears the queue
+
+# --- BERT transmit (mode 1) ----------------------------------------------------------------
+AC62  BERT_TX_NEXT_CHAR                  ; mode-1 Tx-empty hook (JTBL_833Eh): next pattern char in A (PRBS LFSR 28h/29h taps 4Ch/4Fh, ALT, FOX/user text), block/sync handling, capture; C = stop
+B4B1  BERT_START_INIT                    ; mode-1 start (JTBL_835Dh): pattern type 46h from setup byte 0Eh, block length, PRBS seeds/taps per pattern via TBL_B529h, then L_145D
+B6E9  BERT_SET_27_FROM_A6               ; if page 2 A6h bit 2 (XMIT setup byte 6) is clear, set 27h = FFh (?)
+B8D7  TASK_BERT_RX_COMPARE               ; task 1: compare received chars (page 0 49h) with the expected pattern, count bit errors (nibble popcount B4A1h), bits/blocks/block errors, errored-second flag 24h.1, trap on error
+BCA6  BERT_RX_USER_PATTERN               ; entry [8] of JTBL_BC96h (user pattern): reopen user message buffer and resync
+DATA  B36C  B4A1  FOX_MSG_TABLES         ; "THE QUICK BROWN FOX ... 1234567890 DE" in Baudot (B36Ch), 6-bit (B3ABh), ASCII (B3EAh, B428h FOXT) and EBCDIC (B463h)
+DATA  B4A1  B4B1  NIBBLE_BITCOUNT_TBL    ; number of 1 bits in 0..15
+
+# --- SCC interrupt handlers, mode 3 (POLL) ------------------------------------------------
+AE4F  SCC_TXE_EVEN_POLL                   ; POLL mode, ch B (even) Tx buffer empty: send next char (39B7h), end-of-block handling; exits via 566Ch
+AE95  SCC_RX_EVEN_POLL                    ; POLL mode, ch B (even) Rx char available: read char (3B46h), capture, store to page 0 buffer 48h, error -> trap/count; loops while RR0.0
+AF3A  SCC_SPRX_EVEN_POLL                  ; POLL mode, ch B special Rx (RR1: overrun -> stop, end of frame / CRC error -> trap/count), reset error, continue as Rx
+AF6D  SCC_TXE_ODD_POLL                    ; POLL mode, ch A (odd) Tx buffer empty: send next char (3CD5h); exits via 567Fh
+AFB3  SCC_RX_ODD_POLL                     ; POLL mode, ch A (odd) Rx char available: read char (3E3Fh), capture, store to page 0 buffer
+B058  SCC_SPRX_ODD_POLL                   ; POLL mode, ch A special Rx condition (RR1 at FD03h)
+B324  SCC_ISR_EXIT_EVEN                  ; null SCC handler: reset IUS on ch B and RETI (566Ch)
+B327  SCC_ISR_EXIT_ODD                   ; null SCC handler: reset IUS on ch A and RETI (567Fh)
+
+# --- Intel-HEX style INPUT/OUTPUT of paged RAM ------------------------------------------
+DATA  B08B  B092  HEX_IN_RANGE_DESC      ; start/end page pointers copied to page 0 30h for INPUT (was SUB_B08B/SUB_B08E)
+B092  HEX_READ_RECORD                    ; wait for ':' on the input port (9516h), decode count; 00 = EOF (35h=FFh), 10h = read addr/type/16 data/checksum to page 0 00h-14h; A=F0h on error
+B0DB  HEX_VERIFY_CHECKSUM                ; record checksum (two's complement of the sum of 1-bit counts) -> A = 0 if valid
+B0F1  HEX_CHECK_EOF                      ; at EOF: A = FFh if load address reached its end, else set error flag 36h
+B111  HEX_CHECK_ADDRESS                  ; A = 0 if the record address equals the expected load pointer
+B125  HEX_STORE_DATA16                   ; copy the 16 data bytes into paged RAM at the load pointer, advance it (A = FFh on overflow)
+B14D  HEX_GET_ERROR_FLAG                 ; A = page 0 36h
+B151  HEX_LOAD_RESULT                    ; A = 1 if the load pointer ended inside the valid range (< page E8h), else 0
+B16E  HEX_INPUT_MAIN                     ; INPUT-: receive Intel-HEX-like records into paged RAM, then continue at 945Fh / 948Dh / 94BFh
+DATA  B1AD  B1B9  HEX_OUT_RANGE_DESC     ; two 6-byte start/end descriptors for OUTPUT (was SUB_B1AD/B1B0/B1B6)
+B1B9  HEX_INIT_RANGE                     ; copy 6-byte range descriptor @DPTR to page 0 30h, R0 = 0
+B1C6  HEX_GET_EOF_FLAG                   ; A = page 0 35h
+B1CE  HEX_GET_PTR                        ; R4:R3 = page 0 30h/31h (current transfer pointer)
+B1DA  HEX_SET_PTR                        ; page 0 30h/31h = R4:R3
+B1E6  HEX_FORMAT_RECORD                  ; build ":10" + address + "00" + 16 data bytes + checksum as ASCII @R0
+B220  HEX_FORMAT_DATA16                  ; append 16 data bytes from the transfer pointer as hex, set EOF flag at the end address
+B25D  HEX_CKSUM_ADD                      ; add the number of 1 bits of A to the checksum accumulator page 0 34h
+B26D  HEX_CKSUM_NEGATE                   ; A = -(page 0 34h)
+B277  HEX_FORMAT_EOF_RECORD              ; ':' followed by ten '0'
+B284  HEX_OUTPUT_MAIN                    ; OUTPUT-: send the selected paged-RAM range as records (6E1Bh), then the end record
+
+# --- 50 ms timer / small stubs and trampolines --------------------------------------------
+DATA  B307  B311  KEY_TO_MODE_TBL        ; maps (page 2 B4h & 0Fh) to the menu/mode number 31h (used at 8C42h; was SUB_B307)
+B311  TRAMP_901F                         ; LJMP 901Fh (patch trampoline)
+B314  TASK_NULL                          ; unused task slot: LJMP 0006h (TASK_EXIT)
+B317  TRAMP_916D                         ; LJMP 916Dh
+B31A  MODE_NULL_HANDLER                  ; RET: empty entry in the per-mode tables (modes 4, 5, 7)
+B31B  MODE_NULL_KEYLOOP                  ; empty mode key handler: LJMP 8BA2h (key loop)
+B31E  MODE_NULL_START                    ; empty mode start: LJMP 145Dh
+B321  TRAMP_15C1                         ; LJMP 15C1h
+B32A  MODE_NULL_STOP                     ; modes 4/5 stop entry (TBL_8403h): LJMP 90E0h
+B32D  INIT_HOOK_NULL                     ; RET stub called from COLD_INIT_DATA_RAM
+B32E  CAP_INIT_NULL                      ; RET stub (CAP_INIT for menus 4/5)
+B32F  INIT_CLEAR_AD_FLAGS                ; page 2 ADh &= 01h, return A = R7 = 0
+B33D  COPY_DEFAULT_SETUP_70              ; copy 16 bytes from 8B69h to XRAM 70h (no callers) (?)
+B346  COPY_DEFAULT_SETUP_40              ; copy 32 bytes from 8B39h to XRAM 40h (no callers) (?)
+DATA  B351  B368  DUPLEX_STR_TBL         ; "FHM", "FULL ","HALF ","MULTI"
+B368  TRAMP_431D                         ; LJMP 431Dh
+B36B  PRINT_SETUP_HOOK_NULL              ; RET stub called by PRINT_SETUP_LINE_PARAMS for menu 5
+
+# --- service diagnostics C000h-C928h ------------------------------------------------------
+C00B  MENU_KEY_CLICK                     ; KEY CLICK: ON/OFF screen (page 2 AEh.5); one key enters the service diagnostics
+DATA  C038  C052  KEY_CLICK_FIELD        ; field descriptor + "KEY CLICK:", "ON ", "OFF"
+C052  DIAG_MENU_ENTER                    ; start the service diagnostics menu (item index page 2 FAh)
+C067  DIAG_MENU_LOOP                     ; wait for a key, look it up in the key list C07Fh and dispatch via C08Bh
+DATA  C07F  C084  DIAG_MENU_KEYS         ; key codes 02h,07h,06h,0Ah, FFh end (was SUB_C07F/SUB_C082)
+DATA  C08B  C093  DIAG_MENU_KEY_TBL      ; exit (431Dh), next, previous, run (was SUB_C08B)
+C093  DIAG_MENU_NEXT                     ; next diagnostics item (0..6), show its name
+C09F  DIAG_MENU_PREV                     ; previous diagnostics item, or leave at item 0
+C0B3  DIAG_MENU_RUN                      ; run the selected item via TBL_C0BCh
+C0CA  DIAG_MASTER_RESET                  ; "ARE YOU SURE?", then clear page 1 54h/55h and restart MAIN_INIT (re-initialise battery-backed setups)
+C0E2  DIAG_INTERFACE_TEST                ; "REMOVE ALL PATCH": SCC reset, toggle DTR/RTS and latch bits, check RR0 leads (DSR/DTR/CD/RTS/CTS, RD/RC, TD/TC, XTC), step latch bits 3-6
+C2B0  DIAG_LATCH_STEP                    ; latch FB00h = 83h | B, then wait
+C2BC  DIAG_LOOPBACK_CHECK                ; latch = A, enable Tx and Rx (hunt) on both channels, read RR0 of both, then fall into DIAG_SCC_LEADS_OFF
+C2D6  DIAG_SCC_LEADS_OFF                 ; WR3 = C0h and WR5 = 60h on both channels (Rx/Tx off, DTR/RTS off), set P1.6
+C2E9  DIAG_SCC_WR5_BOTH                  ; write A to WR5 of both channels, then delay
+C2F3  DIAG_LATCH_AND_READ_RR0            ; latch FB00h = A (2Dh), then DIAG_READ_RR0_BOTH
+C2F9  DIAG_READ_RR0_BOTH                 ; delay, then 28h = RR0 ch B (even), 29h = RR0 ch A (odd)
+C307  DIAG_SCC_INIT                      ; program WR4, WR1, WR5, WR10, BRG time constant (R7/R6) and WR14 of both channels from table C357h
+C341  DIAG_SCC_WRITE_TBL                 ; write B bytes of table C357h[R0..] to consecutive registers of both channels @DPTR
+DATA  C357  C362  DIAG_SCC_INIT_TBL      ; register values for DIAG_SCC_INIT (was SUB_C357)
+C362  DIAG_SPECIAL_TEST                  ; SPECIAL: patch-plug lead tests DTR/DSR/SQ/RI/MK to +V/-V (LED red/green prompts), E1/E2 (T1/T0 pins), Pn25 (RXD), Pn11 to E1 (TXD->T1)
+C46A  DIAG_SHOW_FAILED                   ; line 1 = string @DPTR, line 2 = "FAILED", wait for a key
+C472  DIAG_PROMPT_READY                  ; line 1 = string @DPTR, line 2 = "READY? HIT RUN", wait for a key
+C47A  DIAG_PROMPT_LED_RED                ; line 1 = string @DPTR, line 2 = "LED TURN RED?", wait for a key
+C482  DIAG_PROMPT_LED_GREEN              ; line 1 = string @DPTR, line 2 = "LED TURN GREEN?", wait for a key
+C488  DIAG_PROMPT_WAIT_KEY               ; line 2 = string @DPTR, wait for key 02h (A = 0: abort) or 0Ah (A = 8: continue)
+C497  DIAG_DISPLAY_TEST                  ; DISPLAY: write character sets and CGRAM glyphs directly to the LCD, then "COMPLETED"
+C4FF  DIAG_LCD_CMD                       ; write A to the LCD instruction register and wait until not busy
+C507  DIAG_LCD_DATA                      ; write A to the LCD data register and wait (DPTR preserved)
+C517  DIAG_LCD_FILL_INCR                 ; LCD cmd A, then R1 chars R0, R0+1, ... with delay
+C525  DIAG_LCD_FILL_CONST                ; LCD cmd A, then R1 copies of char R0 with delay
+C532  DIAG_LCD_WAIT_BUSY                 ; poll F902h bit 7
+C53A  DIAG_LCD_PUT_LINE1                 ; write a 00h-terminated code string @DPTR directly to LCD line 1 (16 chars, space padded)
+C53E  DIAG_LCD_PUT_LINE2                 ; same for LCD line 2
+C560  DIAG_LCD_PUT_IRAM_LINE2            ; write the string in internal RAM 20h.. to LCD line 2
+C575  DIAG_LCD_SHOW_RUNNING              ; "RUNNING" on LCD line 2 (direct), then delay
+C578  DIAG_LCD_LINE2_DELAY               ; DIAG_LCD_PUT_LINE2 then DIAG_DELAY_5
+C57B  DIAG_DELAY_5                       ; 5 x DIAG_DELAY
+C583  DIAG_SHOW_NAME_LINE1               ; LCD line-1 buffer = key/item name A via tables C703h (char or name index) / C72Ah
+C58C  DIAG_SHOW_NAME_LINE2               ; same for line 2 (keyboard test)
+C5B3  DIAG_DISPBUF1_STR                  ; LCD line-1 buffer = 00h-terminated string @DPTR
+C5BE  DIAG_DISPBUF2_STR                  ; LCD line-2 buffer = 00h-terminated string @DPTR
+C5CF  DIAG_KEYBOARD_TEST                 ; KEYBOARD: "HIT A KEY", show the name of each key until HALT (1Eh)
+C5FA  DIAG_RAM_TEST                      ; RAM: "ARE YOU SURE?", pattern test of internal RAM 20h-7Fh and all XRAM pages; PASSED -> master reset, error -> show address/data and halt
+C695  DIAG_FORMAT_RAM_ERROR              ; build "@ppoo W=xx R=xx" in internal RAM 20h (page, offset, written, read)
+C6CE  IRAM_PUT_HEX_BYTE                  ; A -> two hex chars @R1 (internal RAM)
+C6D8  IRAM_PUT_HEX_NIBBLE                ; low nibble of A -> hex char @R1 (internal RAM)
+C6E8  DIAG_ROM_TEST                      ; ROM: shows "RUNNING" then "PASSED" without testing anything
+C6F6  DIAG_DELAY                         ; busy wait 255 x 255 loops
+DATA  C703  C929  DIAG_STRINGS           ; key char/name index table, name pointer table C72Ah, key and diagnostic strings

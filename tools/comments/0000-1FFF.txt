@@ -1,0 +1,1061 @@
+# Comments for 0000-1FFF (vectors, self-test, POLL simulator setup/results, line config ->
+# SCC shadows, SCC programming, BERT setup fix-up, USER message editor, BERT Tx ISR even ch)
+
+@0000
+| Reset vector: jumps over the interrupt vectors to the power-on self-test.
+
+@0003
+| INT0 vector. The SCC interrupt line is wired to INT0; the real handler saves the context,
+| reads the SCC interrupt vector and dispatches by mode through SCC_VECTOR_TABLE.
+
+@0006
+| Not a hardware vector (0006h lies inside the unused INT0 slot). Code does "LCALL 0006h" to
+| leave a task: the pushed return address is dropped by TASK_EXIT, which re-enters the
+| scheduler. Keeping the target in low ROM makes the call 3 bytes from anywhere.
+
+@000B
+| Timer-0 vector (1 ms tick: lead sampling, bit timing, time-outs).
+
+@0013
+| INT1 vector (keypad strobe).
+
+@001B
+| Timer-1 vector (50 ms tick: seconds counters and time-outs).
+
+@001E
+| Power-on self-test. Sets up the CPU (PSW, SP=63h, INT1 edge-triggered and enabled), writes
+| 7Bh to the output latch, waits until the keypad port bit 5 is low (power/hardware ready?),
+| then initialises the HD44780 LCD from LCD_INIT_TBL (read backwards: 38h,38h,01h,06h,0Ch)
+| and shows "DATATEST-II PLUS" / "OPTION:    V18.e".
+|
+| The test block runs 4 times (R1) and ORs error bits into B:
+|   bit0 version tag 0010h/0011h (low ROM) <> 801Dh/801Fh (high ROM)
+|   bit1 internal RAM 08h-7Fh (20h skipped: it holds flag bits) with 55h/AAh patterns
+|   bit2 external data RAM: page 0 / page 8 alias check, then a non-destructive
+|        00/FF/55/AA test of all 8 KB (32 pages x 256 bytes) with interrupts off per byte
+|   bit3 keypad not idle (INT1 low or code <> 10h)
+|   bit4 battery low (P1.7 = 0) - warning only
+| A fatal bit shows its message on line 2 and the CPU hangs at 016Ah. Otherwise it shows
+| "Selftest Passed" (or "Battery Low"), waits about 0.7 s (1.5 s with low battery), writes 83h
+| to the latch and jumps to MAIN_INIT. There is no ROM checksum.
+=001E register bank 0
+=0021 stack above the 21h..62h work area
+=0024 20h.0: power-on flag
+=002C latch 7Bh: initial LED/control state
+=0035 P1 C0h: RAM page 0, P1.5 low
+=003B wait until KBD bit 5 low
+=0045 P1.5 high (enable ?) after ~2 ms
+=004D 5 LCD init bytes, sent from the table end
+=004F wait while LCD busy (BF = bit 7)
+=0061 msg 0 "DATATEST-II PLUS" on line 1
+=0069 msg 1 "OPTION:    V18.e" on line 2
+=006E 4 self-test passes, B = error bits
+=0073 R6/R7 = version tag in high ROM (801Dh/801Fh)
+=007D R5/A = version tag in low ROM (0010h/0011h)
+=008F bit0: VERSION UNMATCH
+=0092 fill internal RAM 08h..7Fh (skip 20h) with 55h
+=009E check 55h downwards, write AAh
+=00A4 bit1: CPU RAM fault
+=00B2 check AAh upwards, restore 55h
+=00C6 alias test: page 0 byte 0 vs page 8 byte 0
+=00D4 bytes equal: invert page 8 byte...
+=00DA ...if page 0 follows, address line A11 is stuck
+=00DF bit2: data RAM fault (alias)
+=00E7 32 pages x 256 bytes, P1 = E0h..FFh
+=00EC per byte, IRQs off: save, test 00/FF/55/AA
+=010D bit2: data RAM fault
+=0110 restore the original byte
+=0117 next RAM page
+=011E keypad idle? INT1 high...
+=0121 ...or key code = 10h (no key)
+=012C bit3: keyboard fault
+=012F P1.7 = 0: battery low
+=0132 bit4: battery low (warning)
+=0135 latch FBh
+=013B repeat the whole test 4 times
+=013D B = 0: all passed
+=014D only battery low: msg 4 on line 2, ~1.5 s
+=0159 msg 6 VERSION UNMATCH
+=015D msg 2 CPU RAM Fault
+=0161 msg 5 Data RAM Fault
+=0165 msg 7 Keyboard Fault
+=016A fatal: hang forever
+=016C msg 3 "Selftest Passed" on line 2, ~0.7 s
+=0173 R1 x 100 x DELAY
+=017C latch 83h, then normal start-up
+
+@018B
+| Shows one of the 16-character messages of MSG16_TABLE. A bits 7..4 = message index, A bit 1
+| selects line 2 (DDRAM address C0h) instead of line 1 (80h). Sets the DDRAM address via the
+| instruction register (without busy check), computes DPTR = 8000h + (A & F0h) and falls
+| through into LCD_WRITE16_CODE. Destroys A, R0, R2, B, DPTR.
+=0190 bit 1: line 2
+=0193 DDRAM address 00h (line 1)
+=0197 DDRAM address 40h (line 2)
+=019B 16 bytes per message
+=01A4 carry into DPH
+
+@01A9
+| Writes 16 characters from code memory @DPTR to the LCD data register, waiting for the
+| busy flag before each one. DPTR is saved in R0/B around the MOVX accesses.
+| In: DPTR = text (code). Out: DPTR advanced by 16; R2 = 0. Destroys A, R0, B.
+=01A9 16 characters
+=01AB fetch next char, keep on stack
+=01B4 wait while LCD busy
+=01BD write char to LCD data
+=01C1 restore text pointer, advance
+
+@01CA
+| Fixed busy-wait: DPL counts 256 and DPH 2 times = 512 DJNZ loops (about 0.86 ms at
+| 14.318 MHz). DPTR is preserved, all other registers untouched.
+=01CE inner count 256, outer 2
+
+@01DF
+| Continuation of POLL_MENU_ENTER: MENU_GOTO returns here with the key code in A after the
+| poll header was shown. 87h (next/down) starts with the first field (MASTER/SLAVE), 86h
+| (prev/up) starts with the last field (RxTxDELAY), any other key is rejected with a beep.
+=01DF 86h: prev -> last field RxTxDELAY
+=01E5 other key: invalid -> beep
+
+@01E8
+| POLL key / mode-3 main screen (TBL_843F, TBL_8E90). MENU_GOTO 3 makes the poll simulator
+| the current menu (31h = 3), shows its header (POLL_HEADER_RESET) and waits for a key; the
+| key is then handled at POLL_MENU_KEY_ENTRY (code after the LCALL is a continuation).
+=01E8 menu 3 = POLL
+=01ED 87h: next -> first field
+
+@01F0
+| Field MASTER/SLAVE. FIELD_EDIT_HANDLER is given the current choice (bit 7 of setup byte
+| 3Eh, rotated into bit 0) and the descriptor at 021Fh (text 0898h "MASTER /SLAVE", 2
+| choices). The code after the LCALL is the field-accepted continuation: the chosen index
+| (A) goes back to bit 7 of 3Eh, then the key code in R1 selects the next action through
+| TBL_0215 ([1],[2] redisplay, [3] return to mode screen, [4] next field POLL MSG,
+| [0] RUN). Also re-entered at 0203 from POLL_NEXT_AFTER_ACK_MSG paths.
+=01F3 3Eh bit 7: 0 = MASTER, 1 = SLAVE
+=01F7 current choice -> A bit 0
+=01FA descriptor: text 0898h, 2 choices
+=01FD continuation: A = chosen index
+=0200 index -> bit 7
+=0203 merge into setup byte 3Eh
+=020E dispatch on key code R1
+
+@0224
+| Field "POLL MSG = USER x". POLL_SHOW_POLL_MSG builds line 2, INPUT_FIELD_MODE3 lets the
+| user type one hex digit at line-2 column ECh (cursor 4Fh) and returns (as a continuation)
+| when a key ends the field. The digit becomes the low nibble of page 3 42h, then R1 selects
+| the next step via table 0278h ([0] redo, [1] MASTER/SLAVE, [2] next, [5] RUN).
+=022A hex digit input at line-2 position ECh
+=0232 digit -> nibble
+=023B page 3 42h low nibble = POLL user msg
+=024A key table 0278h, index R1
+
+@0251
+| Builds line 2 "POLL MSG = USER x" from text 08A8h; x = hex digit of page 3 42h low
+| nibble, stored at buffer position ECh. Leaves P1 on page 2.
+=0251 line-2 buffer
+=0259 page 3 42h: POLL (lo) / ACK (hi) msg
+=0262 nibble -> hex char
+
+@026E
+| Next field after POLL MSG: a slave continues with ACK MSG, a master with #OF CONDITIONS.
+=0272 bit7 = SLAVE -> ACK MSG
+
+@0286
+| Field "#OF CONDITIONS=n". Shows the count (1..7), lets the user type one digit with
+| INPUT_FIELD_MODE2 and stores n-1 into page 3 4Bh bits 0-2. 0 or >= 8 is rejected
+| (KEY_INVALID_BEEP). Next step by R1 via TBL_02D7 ([1] POLL MSG, [2] condition list).
+=0290 edit one digit, continuation
+=0299 0 conditions: invalid
+=029B >= 8: invalid
+=02A0 store count-1 in 4Bh bits 0-2
+=02B2 key table TBL_02D7
+
+@02B9
+| Builds line 2 "#OF CONDITIONS=n" (text 092Ah) with n = (page 3 4Bh & 7) + 1 as ASCII at
+| buffer position ECh. Returns with R0 = ECh (used as the input position by the caller).
+=02C1 page 3 4Bh bits 0-2 = conditions-1
+
+@02E3
+| Condition list editor. Each condition n (page 2 FAh = index) is a pair of user message
+| numbers stored in page 3 44h+n: high nibble = "IF usr" (message received), low nibble =
+| "TX usr" (message sent in reply). Line 2 shows "n. IF usr h TX usr l" (text 093Fh); the
+| first digit is edited at E5h, keys dispatch through TBL_03CC (store + prev/next field,
+| prev/next condition). L_0380 edits the second digit at EFh (TBL_0394).
+=02E3 start with condition 0
+=02EB redisplay condition FAh
+=02F6 edit IF-msg digit at E5h
+=02FE key table TBL_03CC
+=0366 store, redisplay same condition
+=036B store, back to #OF CONDITIONS
+=0371 store, on to NUMBER OF STN
+=0377 store, RUN
+=037D store, go to TX-msg digit
+=0380 second digit (TX msg) at EFh
+=038B wait for key (continuation)
+=038E key table TBL_0394
+=03A2 store, back to IF digit
+=03A8 store, stay on TX digit
+
+@0304
+| Fills the condition line: '1'+FAh at DCh, hex digit of the IF message (low nibble of
+| page 3 44h+FAh) at E5h and of the TX message (high nibble) at EFh.
+| Note: E5h gets the LOW nibble and EFh the HIGH nibble (POLL_STORE_CONDITION mirrors it).
+=030A condition number '1'..'8'
+=0312 page 3 44h + n
+=031E low nibble -> char at E5h
+=0328 high nibble -> char at EFh
+
+@0336
+| Reverse of POLL_SHOW_CONDITION: converts the two hex chars at E5h (low nibble) and EFh
+| (high nibble) and stores the byte at page 3 44h+FAh. Returns with page 2 selected.
+=0336 E5h: low nibble
+=033F EFh: high nibble
+=034B -> page 3 44h + FAh
+
+@035C
+| Key "previous condition": decrements FAh (not below 0) and redisplays the list entry.
+=0360 already at the first condition
+
+@03AD
+| Key "next condition" (TBL_0394 [3]): stores the edited pair, then advances FAh until the
+| configured count (4Bh & 7); at the last entry it stays on the TX digit.
+=03B0 last index = conditions-1
+=03C2 already last -> stay
+=03C7 next condition
+
+@03DA
+| Field "ACK  MSG = USER x" (slave only): one hex digit at ECh, stored in the high nibble
+| of page 3 42h. Key table 0433h ([1] POLL MSG, [2] next = 0429h).
+=03E5 cursor on the digit
+=03E8 wait for key (continuation)
+=03F2 digit -> high nibble of 42h
+
+@040B
+| Builds line 2 "ACK  MSG = USER x" (text 08BDh); x = high nibble of page 3 42h at ECh.
+
+@0429
+| Next field after ACK MSG: slave -> SLAVE ID, master -> #OF CONDITIONS.
+=042D bit 7 = SLAVE
+
+@0441
+| Field "SLAVE ID = xx-xx": the slave's own 2-byte station address in page 3 00h/01h,
+| edited as four hex chars at E8h/E9h and EBh/ECh; both bytes are stored with
+| HEX2_TO_PAGE3 after any key. Key table 047Ah ([1] ACK MSG, [2] RxTxDELAY).
+=0447 edit 5 positions from E8h
+=0450 R1 = page 3 offset 00h
+=0457 skip the '-' separator
+
+@0464
+| Builds line 2 "SLAVE ID = xx-xx" (text 0913h) from page 3 00h/01h.
+=046C two bytes from page 3 00h to E8h..ECh
+
+@0488
+| Field "NUMBER OF STN=nn": two decimal digits at EBh/ECh, value 1..32 stored as n-1 in
+| setup byte 3Eh bits 0-4. Out of range -> POLL_NUM_STATIONS_BAD. Key table TBL_04F3
+| ([1] last condition, [2] station ID list).
+=048E edit two digits at EBh
+=0496 tens * 10 + units
+=04A8 0: invalid
+=04AA >= 33: invalid
+=04AF 3Eh bits 0-4 = stations-1
+
+@04C2
+| Builds line 2 "NUMBER OF STN=nn" (text 08D2h) from (3Eh & 1Fh) + 1; the three digits
+| from BYTE_TO_DEC3 start at EAh and the leading digit is blanked with FFh (skip char).
+
+@04DD
+| Shared error exit of the station-count field: rejects the value with a beep and returns
+| to the key loop (field stays active).
+
+@04E0
+| "Previous" from NUMBER OF STN: selects the last condition (FAh = 4Bh & 7) and shows the
+| condition list.
+
+@04FF
+| Start of the station ID list: FAh = 0 and fall into POLL_STATION_ID_EDIT.
+
+@0505
+| Station ID editor "STN nn ID = xx-xx". The 2-byte address of station FAh lives in page 3
+| 02h+2n. Edit mode 3 (B0h) lets the user overwrite the hex chars; after a key the two
+| bytes are parsed back (HEX2_TO_PAGE3 with R1 = FBh set by POLL_SHOW_STATION_ID) and
+| TBL_0596 selects: [1] NUMBER OF STN, [2] T.O., [3] next station, [4] previous station.
+=0505 cursor to E8h
+=050D header + line 2 for station FAh
+=0513 edit mode 3 (overwrite field)
+=0519 wait for key (continuation)
+=051D FBh = page 3 offset of this station's ID
+=0522 parse both bytes back
+
+@0534
+| Builds line 2 "STN nn ID = xx-xx" for station FAh (text 08E7h): nn = FAh+1 (decimal,
+| leading digit replaced by a blank), ID bytes from page 3 offset 02h+2*FAh, which is also
+| stored in page 2 FBh for the parser.
+=053C station number at DFh
+=054C ID bytes at E8h..ECh
+=0552 page 3 offset = 2 + 2*n -> FBh
+
+@0563
+| "Next station": increments FAh up to the number of stations. When the edit cursor was in
+| the second byte (B5h = 3) it is placed back on the last position (EEh) before redrawing.
+=0567 last index = stations-1
+=056F already at the last station
+=0576 B5h = 3: cursor was inside the field
+=057D cursor to EEh / column 4Fh
+
+@058B
+| "Previous station": decrements FAh (not below 0) and redisplays the station.
+
+@05A4
+| Field "T.O.=nnn x(100mS)": poll response time-out 1..255 in 100 ms units, stored as n-1
+| in setup byte 3Fh. Three decimal digits at E2h, parsed with PARSE_DECIMAL; 0 or > 255 ->
+| POLL_TIMEOUT_BAD. Key table TBL_05EF ([1] last station, [2] IF T.O.).
+=05AA edit three digits at E2h
+=05B3 parse decimal -> R2:R3
+=05BA > 255 or 0: invalid
+=05C1 3Fh = T.O. - 1
+
+@05CC
+| Builds line 2 "T.O.=nnn x(100mS)" (text 08FEh) with 3Fh+1 as three digits at E2h.
+
+@05DF
+| Shared error exit of the T.O. field: invalid value -> beep, stay in the field.
+
+@05E2
+| "Previous" from T.O.: selects the last station (FAh = 3Eh & 1Fh) and opens the station
+| ID editor.
+
+@05FB
+| Test-length field, shared text 2868h with the BERT menu: "CONTINUOUS" or "10e n".
+| Setup byte 3Ch low nibble: bit 3 = timed run, bits 0-2 = exponent n. The working copy is
+| kept in FAh. Timed: one digit is edited (INPUT_FIELD_MODE2); the digit must be '0'..'7'
+| and the key code then selects: 0 redisplay, 1 prev (IF ComEr), 2 next (RxTxDELAY),
+| 5 RUN, 3/4 switch to CONTINUOUS. CONTINUOUS: the line is shown with a skip marker and
+| the key loop dispatches through table 06A5h (a digit key switches to timed).
+| Every exit stores FAh with POLL_STORE_RUN_LENGTH.
+=05FE 3Ch low nibble = run length
+=0604 FAh = working copy
+=0608 line 2: "CONTINUOUS " / "10e" text at 2868h
+=0610 cursor column 51h
+=061C exponent digit -> ECh
+=0626 bit 3 clear: CONTINUOUS
+=062E timed: edit the exponent digit
+=0637 digit > '7' -> invalid
+=063E keep bit 3, new exponent
+=0646 key 0: redisplay
+=064D key 2: next field
+=0652 key 1: previous field
+=0656 keys 3/4: switch to CONTINUOUS
+=065E CONTINUOUS: hide digit, wait for key
+=066D key table 06A5h
+=067B key RUN
+=0681 key 0: redisplay
+=0687 previous field IF ComEr
+=068D next field RxTxDELAY
+
+@0673
+| Key in CONTINUOUS state (table 06A5h [8]): switch to timed (set bit 3 of FAh) and
+| redisplay the "10e n" form.
+
+@0693
+| Stores the low nibble of page 2 FAh into the low nibble of setup byte 3Ch (run length),
+| keeping the high nibble.
+
+@06BB
+| Field "IF T.O. TX usr x": the user message the master sends when a station does not
+| answer within T.O. One hex digit at the end of the line (DPL = ECh), stored in the low
+| nibble of page 3 43h. Key table 071Ah ([1] T.O., [2] IF ComEr).
+=06C1 cursor = ECh, column 4Fh
+=06D2 page 3 43h low nibble
+
+@06E8
+| Builds line 2 "IF T.O. TX usr x" (text 0705h) from the low nibble of page 3 43h.
+
+@0728
+| Field "IF ComEr Tx usr x": user message sent after a communication error (bad
+| response); high nibble of page 3 43h. Key table 0789h ([1] IF T.O., [2] run length).
+=0740 page 3 43h high nibble
+
+@0756
+| Builds line 2 "IF ComEr Tx usr x" (text 0774h) from the high nibble of page 3 43h.
+
+@0797
+| Field "RxTxDELAY=nnn mS": turnaround delay 0..255 ms between receiving and transmitting,
+| page 3 4Ch. Three digits at E7h; values > 255 are rejected. Key table TBL_07EA
+| ([1] previous field, [2] back to the mode screen, [5] RUN).
+=079D edit three digits at E7h
+=07AA parse -> R2:R3
+=07AD > 255: invalid
+=07B1 page 3 4Ch = delay in ms
+
+@07C2
+| Builds line 2 "RxTxDELAY=nnn mS" (text 07F6h) with page 3 4Ch at E7h.
+
+@07DD
+| "Previous" from RxTxDELAY: master -> test-length field, slave -> SLAVE ID.
+
+@080A
+| Converts two hex ASCII chars at page 2 @R0 into a byte and stores it at page 3 @R1.
+| In: R0, R1. Out: R0 += 2, R1 += 1, P1 = page 2. Invalid chars count as 0.
+
+@0822
+| Reads the byte at page 3 @R1 and writes it as two hex chars at page 2 @R0.
+| Out: R1 += 1, R0 += 2 (BYTE_TO_HEX_XRAM_INCR1).
+
+@082D
+| Menu-3 init handler (TBL_8467) and common prologue of every poll field: resets the
+| cursor state, then falls into POLL_HEADER_BUILD.
+
+@0830
+| Builds LCD line 1 for the poll menus: "POLL-" + "MASTER" + station count (2 decimal
+| digits at D2h/D3h) or "POLL-" + "SLAVE" + own ID (two hex bytes from page 3 00h/01h at
+| D1h..D5h). Line-1 buffer starts at C2h.
+=0838 3Eh bit 7: MASTER / SLAVE
+=0847 append "MASTER .." or "SLAVE .-.."
+=084D master: station count 1..32
+=0865 slave: ID bytes from page 3 00h
+
+@0957
+| Pre-run check for mode 3 (TBL_8417, called when RUN is pressed). Every user message the
+| setup refers to must exist (non-zero length), checked by POLL_CHECK_MSG_DEFINED, which
+| aborts with "USER:x UNDEFINED" otherwise.
+|   Slave: POLL msg (42h lo) and ACK msg (42h hi).
+|   Master: POLL msg, the IF/TX pair of every condition, and IF T.O. / IF ComEr (43h).
+|   A master also needs at least one condition whose IF message equals the POLL message
+|   (counted in R5), otherwise error 0Eh is shown (POLL SETUP ERROR ?).
+| Finally 22h.5 is set for SLAVE and cleared for MASTER (used by the line/lead start-up).
+=095B R5 = setup byte 3Eh
+=0964 check POLL msg
+=0968 slave: also check ACK msg
+=0972 master: R6 = POLL msg number
+=0976 R2 = number of conditions
+=0980 R1 = page 3 43h+R2 = condition R2-1
+=0988 check TX msg of the condition
+=098D IF msg = POLL msg? count in R5
+=0993 check IF msg of the condition
+=0998 no condition matches the POLL msg
+=099B error 0Eh (POLL SETUP ERROR ?)
+=09A0 check IF T.O. and IF ComEr msgs
+=09B4 22h.5 := SLAVE
+
+@09BD
+| Checks that user message (A & 0Fh) is defined: USER_MSG_LENGTH must be non-zero. If it
+| is empty the caller's return address is discarded and SHOW_HEX_DIGIT_ERROR shows
+| "USER:x UNDEFINED" with x = the message digit (R7), ending the RUN attempt.
+=09C3 length high | low = 0?
+=09C8 drop caller, show USER:x UNDEFINED
+
+@09CF
+| Poll results screen loop (TBL_83EF index 3). Renders the current results page
+| (POLL_RESULTS_SHOW), waits for a key (continuation) and dispatches the key code (bit 7
+| cleared) through the table at 09DDh: [3] clear results, [5] redisplay, [6] previous
+| page, [7] next page, [8]/[9] detail on/off, [10] RUN, other keys invalid.
+=09D2 wait for key (continuation)
+=09D5 strip key flag bit 7
+
+@09F3
+| Results key "clear": zeroes all poll counters (POLL_CLEAR_RESULTS) and redraws.
+
+@09F8
+| Results key "next page". On the capture-data page (page 1 of either role) with the data
+| view active (B5h = 85h) it jumps the view to the newest data instead
+| (CAP_VIEW_GOTO_END); otherwise it advances the result page index.
+=09FE ABh: master bits 0-5 / slave bits 6-7
+=0A02 slave: page = ABh >> 6
+=0A09 page 1 = capture data view
+=0A10 data view active?
+=0A1D master: page = ABh & 3Fh
+
+@0A21
+| Results key "previous page": as POLL_KEY_NEXT_PAGE, but steps back, and on the data page
+| moves the view to the oldest data (CAP_VIEW_GOTO_START).
+=0A2E slave: page = ABh >> 6
+=0A46 master: page = ABh & 3Fh
+
+@0A4A
+| Results key: sets the detailed per-station view (3Eh bit 6) and moves the capture view
+| forward one step (CAP_VIEW_SCROLL with R7 = 1), then redraws. (?) The two actions look
+| like one key serving both the station pages and the data page.
+=0A4D R7 = 1: scroll capture view forward
+
+@0A55
+| Results key: clears the detailed station view (3Eh bit 6) and moves the capture view to
+| the start (CAP_VIEW_SCROLL with R7 = FFh), then redraws via POLL_KEY_DETAIL_FWD's tail.
+=0A58 R7 = FFh: capture view to start
+
+@0A5C
+| Clears the poll result counters: all 256 bytes of RAM page 8 (8 bytes per station, plus
+| the slave counters at 00h/02h), then tail-jumps to TIMER_RESET_ARM which resets the
+| elapsed time and the start/stop timer states. Also used as clear handler (TBL_8453).
+=0A5C page 8 = poll counters
+=0A62 R2 = 0: 256 bytes
+
+@0A6A
+| Steps the result page index in page 2 ABh back by one with wrap-around. Master: pages
+| 0..stations+2 in bits 0-5 (0 = menu, 1 = data, 2 = alternate, 3.. = station n-3).
+| Slave: pages 0..3 in bits 6-7. The other bits of ABh are preserved.
+=0A6F slave
+=0A7C master: wrap 0 -> stations+2
+=0A8C page - 1
+=0A90 slave: page 0 -> 3, else page - 1
+=0A98 slave page back into bits 6-7
+
+@0AA3
+| Steps the result page index in page 2 ABh forward with wrap-around (see
+| POLL_RESULT_PAGE_DEC for the layout).
+=0AA7 slave
+=0AAA master: last page = stations + 2
+=0ABD wrap to page 0
+=0AC2 page + 1
+=0AC6 slave: 3 -> 0, else + 1
+
+@0AD1
+| Clears setup byte 3Eh bit 6 (station pages show the GD/B summary).
+
+@0AD9
+| Sets setup byte 3Eh bit 6 (station pages show the detailed counters).
+
+@0AE1
+| Returns the slave result page (ABh bits 6-7) in A as 0..3; DPTR points to ABh.
+
+@0AEA
+| Renders the current results page into the LCD buffers. After the poll header:
+|   slave page 0 / master page 0: the mode's normal screen (MENU_INIT_CURRENT)
+|   page 1: capture data window (CAP_RENDER_LCD)
+|   page 2: alternate screen (MENU_INIT_ALT)
+|   slave page 3: "RX=nnnnn C=nnnnn" (POLL_SHOW_SLAVE_COUNTS)
+|   master page >= 3: station n = page-3, detailed (3Eh.6) or summary view.
+=0AF1 master
+=0AF4 slave page in A
+=0AF9 slave page 3: own counters (falls through)
+=0B1A master page = ABh & 3Fh
+=0B25 page 1: capture data window
+=0B29 page 2: alternate screen
+=0B2D page 0: normal mode screen
+=0B36 page >= 3: R7 = station index
+=0B3C 3Eh.6 clear: summary view
+
+@0AFC
+| Slave counters page: line 2 "RX=nnnnn C=nnnnn" (text 0C36h) with the words at page 8
+| 00h (messages received ?) and 02h (C = communication errors ?).
+
+@0B3F
+| Detailed view of station R7: loads both line templates at 0C0Fh ("POLL-01-UM=" /
+| "C=00000 TO="), puts the station number (R7+1) at C8h/C9h and the counters of the
+| station's 8-byte record in page 8 (offsets 04h, 02h, 06h + 8*R7) as 5-digit decimals.
+| Meaning of the three words (UM = unexpected message ?, C = com errors, TO = time-outs)
+| is inferred from the labels.
+=0B47 station number at C8h/C9h
+=0B5A word 04h+8n -> line 1 (UM)
+=0B72 word 02h+8n -> line 2 (C)
+=0B88 word 06h+8n -> line 2 (TO)
+
+@0B9D
+| Summary view of station R7: station number into the header (D2h/D3h), line 2 "GD=nnnnn
+| B=nnnnn" (text 0C29h) with GD = word 00h+8n (good responses) and B = sum of the three
+| error words 02h/04h/06h+8n.
+=0BA5 station number into line 1 header
+=0BBA GD = word 00h+8n
+=0BD0 B = words 02h+04h+06h (+8n)
+
+@0C00
+| Reads a little-endian word from RAM page 8 @DPTR and writes it as 5 decimal digits at
+| page 2 @R0 (WORD_TO_DEC5). Returns with page 2 selected.
+
+@0C43
+| Prints the poll simulator setup (TBL_847B index 3): "POLL" + MASTER/SLAVE, POLL MSG;
+| slave: ACK MSG and SLAVE ID; master: #OF CONDITIONS and each condition as
+| "   n.   IF usr x TX usr y", NUMBER OF STN and every station ID, T.O., IF T.O., IF ComEr,
+| test length ("CONTINUOUS" or "10e" n). Then RxTxDELAY and the line setup
+| (PRINT_SETUP_LINE_PARAMS). Reuses the POLL_SHOW_* builders and prints LCD line 2.
+=0C51 26h = setup byte 3Eh (bit 7 = slave)
+=0C74 slave: ACK MSG + SLAVE ID
+=0C89 master: #OF CONDITIONS
+=0C9F loop over the conditions
+=0CAB condition number, then '.'
+=0CDD NUMBER OF STN
+=0CEB loop over the stations
+=0D0F T.O., IF T.O., IF ComEr
+=0D2A test length: 10e n or CONTINUOUS
+=0D4F RxTxDELAY + line parameters
+
+@0D5F
+| Prints the poll results (TBL_848F index 3). Slave: "POLL " + "RX=nnnnn C=nnnnn". Master:
+| for every station one line "STATION  ID = nn " + GD/B summary + the 8 detail chars of
+| line 1 (from C=...) + detail line 2. Ends with the capture buffer printout.
+=0D66 slave
+=0D7F master: 4Fh = number of stations
+=0D87 26h = station index
+=0D9B summary GD/B
+=0DA8 detail counters
+=0DAB 8 chars of line 1 from CBh
+=0DC6 then print the captured data
+
+@0DCD
+| Prints A (0..99) as two decimal digits.
+
+@0DDE
+| Prints the hex digit for A (0..15); shares the tail of PRINT_HEX_BYTE.
+
+@0DE4
+| Prints A as two hex digits (high nibble first).
+
+@0E04
+| Central line set-up before a test is started (called from RUN_KEY_START and the input
+| path). Decodes the setup record of the current menu (31h, R2 = record offset in page 2)
+| into run-time flags, the character mask and the SCC register shadows in page 3, then
+| jumps into the per-mode prepare routine (835Dh by 32h) which ends in
+| SCC_LOAD_FROM_SHADOWS.
+| Flags set here: 22h.2 synchronous protocol, 23h.6 BOP (SDLC/HDLC), 23h.0 BERT PRBS,
+| 22h.0/22h.1 8-level parity mark/space, 20h.5/20h.6/20h.7 5/6/7-level code, 21h.1 8-bit,
+| 24h.4, 20h.4 block check in use, 24h.7 BCC, 25h.4 pad/sync count, 24h.2 / 23h.7 xmit
+| options (?), 24h.6 transmit on the odd channel (DTE/DCE role).
+| Shadow layout: even channel 4Dh WR4, 4Eh WR1, 4Fh WR2, 50h WR3, 51h WR5, 52h WR6,
+| 53h WR7, 54h-59h WR10-WR15; odd channel the same at 5Ah-66h.
+| Steps: WR4 (clock mode/stop bits or sync mode), WR1 (13h, or 17h with parity special
+| condition), WR3/WR5 bits per char from the code level (jump table 0F7Ch), WR6/WR7 sync
+| characters with parity applied, WR10 (NRZ/NRZI, CRC preset), WR11/WR14 clock source
+| and BRG time constants from the speeds, then internal RAM: 39h/3Ah sync/idle chars,
+| 3Bh, 3Ch/3Dh/47h counts, 28h/29h (BCC), 3Eh/3Fh state, page 3 67h/68h, 6Bh = 4.
+=0E04 clear run-time protocol flags 20h-25h
+=0E19 R2 = setup record offset (31h*16)
+=0E1F BERT: normalise pattern settings first
+=0E2B BERT PRBS sync: WR4 30h (ext sync ?)
+=0E33 protocol (byte 2 bits 0-1): 0 = async
+=0E38 22h.2: synchronous
+=0E3C ECHO menu: byte 0Ch bit 0
+=0E4F protocol 2 = BOP
+=0E52 23h.6 BOP; WR4 20h = SDLC mode
+=0E5B sync: byte 1 bit 3 -> bisync (10h) or monosync
+=0E78 async: byte 2 bits 7/6 = stop bits
+=0E7C WR4 4Ch: x16 clock, 2 stop bits
+=0E83 WR4 48h: x16, 1.5 stop bits
+=0E87 WR4 44h: x16, 1 stop bit
+=0E91 ext clock: x1 clock (clear bits 7-6)
+=0E95 parity (byte 1 high nibble)
+=0E9E 1 = even: parity enable + even
+=0EA6 0 = odd: parity enable
+=0EAD 2/3 = 8-level mark/space: 22h.0, 22h.1
+=0EB6 MON mode: both channels same WR4
+=0ECA async: per-channel clock (x1/x16)
+=0EDC both channels: WR4 = A
+=0F06 sync: 4Dh/5Ah, other ch without sync bits
+=0F22 BERT: Rx interrupts all chars / special
+=0F3D WR1 13h: Rx int all chars, Tx, ext int
+=0F41 WR1 17h: + parity is special condition
+=0F43 WR1 and WR2 (00h) shadows
+=0F59 BOP: 8 bits, mask FFh, WR3 D8h/WR5 61h
+=0F73 code level (5..8) -> table 0F7Ch
+=0FD2 WR3 / WR5 shadows both channels
+=0FE5 BOP: flag 7Eh in WR7, WR10 preset
+=1004 sync chars: R3 = WR4 shadow (parity bits)
+=1018 byte 1 bit 3: two different sync chars
+=101C one sync char: by code level
+=1028 5-level sync char + parity
+=1063 6-level sync char + parity
+=109A 7-level sync char + parity
+=10CF 8-level sync char (+ parity)
+=10EE two sync chars (bisync)
+=123F A = WR10 value (NRZ/NRZI)
+=1253 WR10 shadows per channel
+=1270 MON or menu 4: clock set-up
+=127D ext clock: WR11/WR14
+=12A6 transmit clock from setup bits
+=13A8 WR15 shadows = 0
+=13B2 39h/3Ah = sync/idle chars from setup
+=13D4 BOP: flags 7Eh, 20h.4 set
+=13E3 sync: 23h.4 send sync chars
+=13F5 byte 2 bit 2: block check used
+=1405 24h.7: BCC; clear 28h/29h
+=1410 byte 0Ch high nibble: pad/sync count
+=1428 page 3 67h/68h = setup bytes 09h/0Ah
+=1434 byte 0 bits 0/1 -> 24h.2 / 23h.7
+=1440 byte 0 bit 4 clear -> 24h.6 (odd ch Tx)
+=144F page 3 6Bh = 4 (?)
+=1457 per-mode line prepare, ends at 145D
+
+@0F84
+| Code-level case 5 (jump table 0F7Ch, reached via JUMP_TABLE_DISPATCH from
+| SETUP_APPLY_LINE_CONFIG): flag 20h.5, character mask 40h = 1Fh, 8-level-parity mask 41h
+| = 20h if set; WR3 = 10h / WR5 = 04h (?) style values in A/R3 for 5 bits per char.
+| Continues in the common WR3/WR5 store at 0FD2h.
+=0F86 char mask 5 bits
+
+@0F97
+| Code-level case 6: flag 20h.6, mask 40h = 3Fh (41h = 40h), WR3 90h-type / WR5 44h-type
+| values for 6 bits/char.
+=0F99 char mask 6 bits
+
+@0FAA
+| Code-level case 7: flags 20h.7 and 24h.4, mask 40h = 7Fh (41h = 80h for parity mark),
+| WR3/WR5 values for 7 bits/char.
+=0FAE char mask 7 bits
+
+@0FBF
+| Code-level case 8: flags 21h.1 and 24h.4 (cleared again for parity type 2), mask
+| 40h = FFh, WR3 D0h / WR5 64h (8 bits/char).
+=0FC3 char mask 8 bits
+
+@145D
+| Programs both SCC channels from the page-3 shadows built by SETUP_APPLY_LINE_CONFIG.
+| The whole sequence is done twice (R7 = 2). Per pass: WR0 = 03h (register pointer 3, no
+| command), WR9 = D1h (force hardware reset, MIE off, VIS), reset ext/status of the odd
+| channel, then odd channel WR4 (5Ah), WR1-WR3 (5Bh..), WR5-WR7, WR10-WR15 via
+| SCC_WRITE_SHADOW_REGS, then the same for the even channel from 4Dh. Afterwards WR14 of
+| both channels gets bit 5 set (DPLL command "enter search mode" ?) and is written twice,
+| and a mode-specific hook is taken through JTBL_837E indexed by 32h.
+| Called from many places that need to re-initialise the SCC (start, stop, mode change).
+=145D two passes
+=1462 WR0 = 03h
+=1468 WR9 D1h: hardware reset, VIS
+=1471 odd channel: WR4 first (mode)
+=1478 WR1..WR3 from 5Bh
+=1481 WR5..WR7
+=1489 WR10..WR15
+=1494 even channel from 4Dh
+=14B6 WR14 even: keep bits 0-4, set bit 5
+=14C3 WR14 odd likewise
+=14D0 per-mode post-init (JTBL_837E)
+
+@14D6
+| Post-init hook of mode 3 (POLL): sets 2Fh.3 (poll engine start request ?), then the
+| common lead set-up.
+
+@14DB
+| Post-init hook of mode 1 (BERT): if transmitting with option 24h.2 and not 25h.7, sets
+| 2Fh.7 (start transmitting); for PRBS with 25h.5 the idle/sync chars 39h/3Ah become AAh.
+
+@14F2
+| Common start: selects the interface role and raises the leads, then enables the SCC.
+| 24h.6 set (transmit on odd channel): latch 2Dh bit0 = 1, bits 1-4 = 0; otherwise bit1
+| and bit2 = 1 (DTE/DCE relay and lead drivers ?). The latch shadow 2Dh is written to
+| FB00h. Then, depending on menu (31h), 24h.2 and slave/master (22h.5), the receive
+| side (SCC_RX_START_x) and/or transmit side (SCC_TX_START_x, which raises RTS and may
+| post a hold message) are started on the right channel. For the even-channel case WR5
+| bit 1 (RTS) is raised directly.
+=14F5 latch: bit0 on, bits 1-4 off
+=1505 menu 5: receive only
+=1510 24h.2 transmit-first options
+=151B start Rx even
+=1526 POLL: Tx only for 22h.3 (?)
+=152F start Tx odd
+=1535 22h.5 (slave): receive only
+=1555 latch: bits 1,2 on, bit0 off
+=1573 WR5 even: set RTS (bit 1)
+=158F POLL master: RTS on, no Tx start yet
+=15A1 start Tx even
+
+@15C1
+| Final step of the start sequence: WR9 = 19h (MIE + no vector + VIS ?) enables SCC
+| interrupts and 22h.4 marks the test as running.
+=15C1 WR9 19h: master interrupt enable
+
+@15CA
+| BERT set-up fix-up (menu 1), also used when RUN is pressed. Reads the pattern number
+| from setup byte 0Eh low nibble (0 63, 1 511, 2 511T, 3 2047, 4 4095, 5 ALT, 6 FOX, 7 FOXT,
+| 8 user). Patterns 0..5 set 23h.0 (bit pattern generator) and, unless the protocol is
+| BOP, clear the block-check bit (byte 2 bit 2). 511T forces byte 1 = 40h (keeps bit 3)
+| and protocol 1 (sync); FOXT forces byte 1 = 11h, async options and code 1 (byte 0Bh).
+| Finally 22h.2 (sync) and 23h.6/24h.7 (BOP) are derived from the protocol bits.
+=15D0 setup byte 0Eh: BERT pattern
+=15DB patterns < 6: PRBS/ALT generator
+=15E7 clear block check (not BOP)
+=15EB 511T: force sync framing
+=1603 FOXT: force async framing
+=1621 byte 0Bh low nibble = 1 (code)
+=162B protocol: 22h.2 sync, 23h.6 BOP
+
+@163A
+| USER key (TBL_8E90 entry 18): user message menu. Clears the ADDR display mode (page 2
+| F9h), loads the editor pointers of the current message (page 1 52h), shows the header
+| "USER-n-lll-" and "BUF REMAINS=nnnn" and waits for a key: 86h -> REPEAT field,
+| 87h -> MESSAGE NUMBER field, others invalid.
+=1648 wait for key (continuation)
+=164B 86h: prev -> REPEAT field
+
+@1657
+| Field "MESSAGE NUMBER=x": one hex digit (message 0..F) at ECh. Key table TBL_1682:
+| [0]/[6] redisplay, [1] back to mode screen, [2] next field (code type), [5] RUN,
+| [7] other key handler 90F8h; each path first stores the digit (USER_STORE_MSG_NUMBER).
+=1662 page 1 52h = current message
+=1674 edit digit at ECh
+
+@1690
+| Converts the hex digit at page 2 ECh and stores it as current message number in page 1
+| 52h. Returns with page 2 selected.
+
+@169E
+| Loads the editor variables of the current message (page 1, offset F4h..FBh): start =
+| table entry 52h*2 (pointer pair at 00h+2n), end = next entry. F4h/F5h = end,
+| F6h/F7h = start, F8h/F9h = cursor, FAh/FBh = window start. Falls into
+| USER_EDIT_CALC_SHOWN.
+=16A8 page 1 00h + 2n: msg start / end pointers
+=16BC F4/F5 = end
+=16C4 F6/F7 = start, F8/F9 = cursor, FA/FB = window
+
+@16D6
+| Computes how many message bytes are shown on line 2: FCh = min(5, end - window start).
+| Pointers are offset/page pairs in page 1. Returns with page 2 selected.
+=16E2 end - window start
+=16F7 5 bytes max per line
+
+@1713
+| Field for the code type of the message (stored per message in page 1 42h+n). The choice
+| field FIELD_CHOICE_HEXDIGIT (data 1769h) returns index (FAh) and user table digit (FBh),
+| stored as (FBh << 4) | FAh. Key table 175Fh: [0] RUN, [1]/[2] redisplay, [3] message
+| number, [4] DEFINE field.
+=1719 page 1 42h + n = code type
+=172C choice list 1769h
+=1732 combine choice and user digit
+
+@1771
+| Starts the hex editor (DEFINE KEY): loads the pointers and places the cursor.
+
+@1777
+| Editor redraw and key wait: line 2 shows up to 5 bytes as "hh  hh  .." (template 1A6Ah)
+| from the window start (page 1 FAh/FBh, R2 = page, R1 = offset), line 1 the header with
+| the characters at the cursor. Edit mode 3 (B0h), wait for a key, then dispatch the key
+| code through table 17B9h: [0] insert, [1] DEFINE, [2] REPEAT/top, [3] cursor right,
+| [4] cursor left, [5] exit, [6] delete.
+=1785 line 2 from DCh
+=1797 read message byte (P1 = data page)
+=17A0 next display slot (3 chars per byte)
+=17AA edit mode 3
+=17B0 wait for key (continuation)
+
+@17C7
+| Cursor left: commits the line, then moves the cursor (page 1 F8h/F9h) back one byte. At
+| the window start the window (FAh/FBh) moves too; at the message start the move is
+| rejected with a beep.
+=17D7 cursor at window start?
+=17E1 window at message start: invalid
+=17EF move window back
+=17FC cursor back
+
+@180F
+| Cursor right: commits the line (R6 = bytes parsed, 0 = empty line stays), moves the
+| cursor forward one byte; when it passes the 5th display slot (B = 0Fh) the window moves
+| forward as well.
+=1812 nothing entered: just redraw
+=1818 cursor + 1
+=182C past last slot: window + 1
+
+@1844
+| Exit key in the editor: commit the line and run RUN_KEY_START (leave the menu).
+
+@184A
+| Insert key: commits the line, then inserts one byte (value left from the gap) at the
+| cursor. A full buffer is rejected with a beep.
+=1858 open gap at cursor (C = 1: buffer full)
+
+@1866
+| Delete key: removes the byte at the cursor unless the cursor is at the message end
+| (then beep).
+=1874 cursor = end?
+
+@1889
+| Commits the line, clears the ADDR display mode (page 2 F9h) and goes to the DEFINE field.
+
+@1894
+| Commits the line. In ADDR display mode (page 2 F9h <> 0) it clears that mode and returns
+| to the mode screen, otherwise it opens the REPEAT field.
+
+@18A5
+| Places the field cursor on the edited byte: slot = cursor - window start (0..4), LCD
+| column = 40h + 3*slot (page 2 C1h), buffer position = DCh + 3*slot (page 2 B1h).
+
+@18CE
+| Commits the edited line 2 into the message: walks the 5 display slots (R7) from DCh,
+| each slot two hex chars. "  " (both blank) ends the input, a half-blank slot is an
+| error (cursor is placed on it, both return addresses are dropped and KEY_INVALID_BEEP
+| runs). Each byte is written at the window position (R2:R0); if more bytes are entered
+| than were shown (R5), USER_MSG_INSERT_BYTE makes room first. If fewer were entered,
+| the surplus old bytes are removed with USER_MSG_DELETE_BYTE.
+| Out: R6 = number of bytes entered.
+=18D9 R1 = line-2 slot pointer
+=18DD R5 = bytes shown
+=18DE 5 slots
+=18E2 read two chars of the slot
+=18EF empty slot: skip
+=18F4 incomplete byte: cursor there, abort
+=190D drop both return addresses
+=1914 two hex chars -> byte
+=1921 beyond the shown bytes: insert
+=192E store byte, advance R2:R0
+=193D shown > entered: delete the rest
+
+@1952
+| Inserts a one-byte gap in the message buffer at R2:R0 (page:offset). Fails with C = 1
+| if the buffer end pointer (page 1 20h/21h) is already at E7FFh (buffer full) or the
+| current message is already longer than 998 bytes (the length is shown with 3 digits). Otherwise
+| all pointer entries after the current message (page 1 2n+2..) are incremented, the data
+| from the gap to the buffer end (E7FEh) is moved up one byte (copying downwards, pages in
+| R4/R5), a 00h is written into the gap and the editor end pointer (F4h/F5h) is
+| incremented. Returns C = 0.
+=1955 buffer end = E7FFh: full
+=1963 length > 3E6h (998): too long, C = 1
+=197A adjust following message pointers
+=1980 R7 = 16 - n entries
+=19A8 move bytes up from page E7h end
+=19C8 gap byte = 00h
+=19CC editor end pointer + 1
+
+@19E9
+| Deletes the byte at R2:R0 from the message buffer: decrements all pointer entries after
+| the current message, moves the remaining data down by one byte up to the end of RAM
+| page E7h and decrements the editor end pointer (page 1 F4h/F5h).
+=19F2 R7 = 16 - n entries to adjust
+=19FA decrement 16-bit pointers
+=1A07 R1/R5 = source (R0+1), R4 = dest page
+=1A12 copy down one byte
+=1A25 until the end of page E7h
+
+@1A92
+| Field "DEFINE KEY / TD / RD" (choice field, descriptor 1AADh). The continuation dispatches
+| on R1 via table 1AA3h: [0] RUN, [1] invalid, [2] redisplay, [3] code type field,
+| [4] accept -> USER_DEFINE_SELECTED.
+=1A99 continuation after the choice field
+
+@1AB4
+| Acts on the DEFINE choice (page 2 FAh): 0 (KEY) opens the hex editor; 3 sets the ADDR
+| display mode and opens the editor. 1 = TD and 2 = RD copy all characters of the capture
+| buffer that were received on that line (direction mask R7 = 1/2 in each 3-byte capture
+| record) into the current message, from the oldest (page 1 56h/57h) to the current
+| record (5Ah/5Bh), inserting each byte at the message end. Not allowed (beep, back to
+| the mode screen) while capture mode 61h = 4 or 5 (?). A full buffer stops the copy
+| with a beep.
+=1AB8 0 = KEY: editor
+=1ABA 3: ADDR display mode
+=1AC4 R7 = 1 (TD) or 2 (RD) direction mask
+=1ACF capture mode 4/5: not allowed
+=1ADF R2:R0 = end of the current message
+=1AF8 R4:R3 = capture view pointer (5Ah)
+=1B07 R4:R3 = oldest capture record (56h)
+=1B0F reached the view pointer: done
+=1B1D record direction bits match?
+=1B2A insert the byte at the message end
+=1B36 data byte = record + R7 (1 or 2)
+
+@1B4A
+| Field "REPEAT: n TIMES": one digit (0..9 ?) stored in page 1 22h+n (repeat count of the
+| current message, used by USER_MSG_NEXT_BYTE). Key table TBL_1BA3 ([1] editor/DEFINE,
+| [2] mode screen, [5] RUN).
+=1B55 page 1 22h + n = repeat count
+=1B76 edit digit at E5h
+
+@1BC4
+| Builds a 6-byte transmit descriptor for user message A at @R0 (same page as R0's
+| caller, P1 preserved): start pointer (2), end pointer (2), repeat count (page 1 22h+A)
+| and the message number. Used by every engine that transmits user messages.
+| In: A = message, R0 = destination. Out: R0 advanced by 6; R1 and P1 preserved.
+=1BCD B = message number
+=1BD3 copy start and end pointers
+=1BE2 repeat count
+=1BEA message number
+
+@1BF4
+| Returns the next byte of a message described at @R0 (see USER_MSG_GET_DESC) and
+| post-increments the 16-bit read pointer. C = 1 if the byte was the last one; then the
+| repeat count is checked: if non-zero it is decremented, the read pointer is reset to
+| the message start and C is cleared (the message is sent again). The data byte is read
+| from the page given by the pointer's high byte.
+| Out: A = byte, C = end of message (no repeats left). Destroys B, R2, R0.
+=1BF9 read pointer low + 1
+=1C06 compare with end - 1
+=1C1C read the byte (P1 = data page)
+=1C28 last byte: repeat count?
+=1C35 repeat: count-1, reload start pointer
+
+@1C52
+| Length of user message A: (end - start) from the pointer table in page 1 00h. Out: A =
+| high byte, B = low byte (A|B = 0 means undefined). P1 preserved.
+
+@1C7C
+| Builds LCD line 1 of the user menu: "USER-" + message digit + "-" followed by either
+| "lll-" (length in decimal) and the first characters of the message as display text from
+| the window start, translated with the message code type (Baudot/EBCD shift state kept
+| in F0), or, in ADDR mode (page 2 F9h), "ADDR=aa:" + the byte at the cursor.
+=1C9F ADDR mode?
+=1CA4 length in decimal
+=1CC3 5 blanks after "-"
+=1CCE R4:R3 = message start, R6:R5 = window
+=1CE3 code type of the message (42h+n), +1
+=1CF9 scan from the start to track shifts
+=1CFF EBCD: 1Ch/1Fh upper/lower shift
+=1D10 Baudot: 1Bh FIGS / 1Fh LTRS
+=1D1F reached window start?
+=1D35 8Fh, 80h: special display glyphs
+=1D59 ADDR mode: "ADDR=" + offset
+=1D77 ':' then the byte at the cursor
+
+@1D97
+| Line 2 "BUF REMAINS=nnnn": free space = E7FFh - buffer end pointer (page 1 20h/21h),
+| 4 decimal digits.
+
+@1DBD
+| Display translation for capture/monitor views: in BOP mode (23h.6) the marker CEh is
+| returned unchanged (frame boundary marker ?), otherwise CODE_TO_DISPLAY_CHAR.
+
+@1DC4
+| Translates character A to a printable display character according to code type B (low
+| nibble): 1 ASCII (table 7BA0h, 7 bits), 2 EBCDIC (7C20h), 3 EBCD (7D20h, 6 bits, F0 =
+| upper case shift), 4 Baudot (7DA0h, 5 bits, F0 = FIGS). Other values: high nibble of B
+| selects a user message that serves as translation table (byte A of that message).
+| Returns with page 2 selected; B preserved.
+=1DCC 1: ASCII
+=1DD6 2: EBCDIC
+=1DDE 3: EBCD, shift state from F0
+=1DEC 4: Baudot, FIGS/LTRS from F0
+=1DFA user table: message (B >> 4)
+=1E21 read table byte at start + A
+
+@1E32
+| SCC transmit-buffer-empty interrupt for the even channel in mode 1 (BERT), via
+| SCC_VECTOR_TABLE. Does nothing if the transmitter is the odd channel (24h.6). Sends the
+| next character: for PRBS patterns (23h.0) it runs the LFSR in 28h/29h (taps in 4Ch/4Fh)
+| for as many bits as the code level needs (5..8), for others it takes buffer bytes (51h
+| pointer, 50h count) or user-message bytes; 25h.6 selects the user pattern. 21h.7 handles
+| the "insert error" request (inverts one bit, CPL ACC.4) outside the last bytes of the
+| block. Characters are masked (40h) and given 8-level parity (41h), written to WR8, and
+| copied into the capture buffer. End of block (20h.3) handles BCC/CRC trailer, pad and
+| block counting, half-duplex turnaround (22h.6) and timed-run end (55h-57h). Always exits
+| with WR0 = 38h (reset highest IUS) and the saved registers restored (RETI).
+=1E32 Tx on odd channel: nothing to do here
+=1E3B 22h.7: WR0 28h reset Tx int pending
+=1E47 20h.3: end of block reached
+=1E4D count down characters in block (50h)
+=1E4F 23h.1: CRC/LFSR pattern generator
+=1E52 23h.0: fixed PRBS char (4Ch, ALT ?)
+=1E5B ALT: complement the char each time
+=1E69 25h.6: user message as pattern
+=1E6F buffer pattern: next byte @51h
+=1E7D LFSR pattern: 16-bit count 50h/51h
+=1E90 LFSR step: shift 28h/29h, taps 4Ch/4Fh
+=1EF6 5-level: 5 bits done
+=1F15 6-level: 6 bits done
+=1F33 7-level: 7 bits done
+=1F4F 21h.7: insert error requested
+=1F6A buffer char: R6
+=1F79 never corrupt sync/idle chars
+=1F88 insert the error
+=1F96 WR0 80h: reset Tx CRC generator
+=1F9C flip bit 4 = the inserted error
+=1FA4 block check active: SCC_EVEN_TX_PUT_CHAR
+=1FAF mask to code level, add mark parity
+=1FB9 write Tx data WR8 even channel
+=1FC1 copy into the capture buffer
+=1FC4 WR0 38h: reset highest IUS; RETI
+=1FD7 end of block
+=1FE0 not BOP: idle WR6 FFh, send trailer
+=1FF1 6Bh = 1: last pad sent
+=1FF5 WR15 = 0: no ext/status interrupts
+=1FF9 WR5 even: drop RTS (bit 1)
+=2003 block time measurement (33h, 7Ah/7Bh)
+=2012 BOP end of frame
+=2021 test end: shut the transmitter down
+=2029 sync: wait for Tx underrun/EOM (RR0.2)
+=2033 BOP: wait 2*39h DELAYs
+=2045 async: wait all sent (RR1 bit 0)
+=204C stop SCC, 22h.6 = transmitter done
+=2054 timed run: count down 55h-57h
+=205F 21h.0: run continuous
+=2073 21h.4: last block

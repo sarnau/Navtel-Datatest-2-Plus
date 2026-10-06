@@ -1,0 +1,125 @@
+# Names for entries 4000h-67FFh (excluding those already in tools/names.txt)
+# Channel naming: EVEN = SCC registers FD00+2n, ODD = FD00+2n+1 (A/B assignment uncertain, see summary).
+# Page-3 SCC shadow registers: even ch 4Dh WR4, 4Eh WR1, 50h WR3, 51h WR5, 52h/53h WR6/WR7,
+#   54h WR10, 55h WR11, 56h/57h WR12/13, 58h WR14, 59h WR15; odd ch = same +0Dh (5Ah..66h).
+# Modes (31h, 32h = 3*31h): 0 MONITOR, 1 BERT, 2 ECHO, 3 POLL, 6 INPUT, 8 OUTPUT (SEND/PROG/PRINT),
+#   9 XMIT (char set / keyboard / user message transmit); 4,5,7 unused.
+
+# --- BCD arithmetic / number formatting (results display) ---------------------------------
+4022  CONV_BCD_TO_DEC5_OR_EXP  ; unpack BCD (page 1 F4h..), strip leading zeros, copy <=5 digits to page 2 @R0, or 3 digits + 'e' + exponent digit if longer
+4069  CONV_BCD_UNPACK_ASCII    ; unpack R2 packed-BCD bytes at page 1 F4h.. into 2*R2 ASCII digits (in place, high digit first); R2 = digit count
+4098  CONV_BIN24_TO_BCD        ; 24-bit binary in R4:R5:R6 (LE) -> packed BCD at page 1 @R0 (repeated subtraction of powers of ten)
+40AB  CONV_BIN_IRAM_TO_BCD     ; R2-byte (3 or 4) little-endian binary at IRAM @R1 -> packed BCD at page 1 @R0
+DATA  413F  4163  POW10_32BIT_TBL ; 10^9..10^1 as 32-bit little-endian words for CONV_BIN_IRAM_TO_BCD
+DATA  4163  4178  POW10_24BIT_TBL ; 10^7..10^1 as 24-bit little-endian words for CONV_BIN24_TO_BCD
+4178  BCD_DIVIDE               ; packed-BCD long division page 1 @R0 / @R1 (R2 bytes), R7 (10/12) quotient digits to page 1 @R3 (BERT/BLERT ratio)
+
+# --- menu helpers inside the core library ---------------------------------------------------
+431D  MENU_RETURN_TO_MODE      ; clear page 2 B0h and dispatch menu 31h through TBL_843F (back to the mode's main screen)
+4324  MENU_DISPATCH_843F       ; dispatch index A through TBL_843F (mode main-screen handlers)
+437D  MENU_REDISP_TIMER_INIT   ; TBL_8453 entry for modes 2/9: select page 2 and continue at 78C0h (lead/timer state init) (?)
+DATA  4471  4489  SETUP_LOOKUP_TBL ; 24-byte table used by SETUP_LOOKUP_4471 (index = code<<2 | byte1&3)
+44B4  FIELD_EDIT_SHOW_OPTION   ; FIELD_EDIT_HANDLER: show option (page 2 FAh) of descriptor in line 2, wait for key, dispatch TBL_4536
+44E5  FIELD_EDIT_EXIT_R1_1     ; field editor key -> return to caller's continuation with R1=1, A=option
+44EA  FIELD_EDIT_EXIT_R1_2     ; field editor key -> return with R1=2, A=option
+44EF  FIELD_EDIT_EXIT_R1_3     ; field editor key -> return with R1=3, A=option
+44F4  FIELD_EDIT_EXIT_R1_4     ; field editor key -> return with R1=4, A=option
+44F9  FIELD_EDIT_NEXT_OPTION   ; field editor key: option index +1 (stops at descriptor max, byte 2), redisplay
+4517  FIELD_EDIT_PREV_OPTION   ; field editor key: option index -1 (stops at 0), redisplay
+4523  FIELD_EDIT_EXIT_R1_0     ; field editor key -> return with R1=0, A=option
+4528  FIELD_EDIT_RETURN        ; push saved continuation (page 2 FEh/FFh), A = option (FAh), RET into caller
+
+# --- POLL simulator (mode 3) ----------------------------------------------------------------
+45D4  POLL_TASK                ; poll engine task: master (22h.3) polling loop at 45DAh, otherwise slave loop POLL_SLAVE_LOOP (?)
+470A  POLL_STN_CNT_INC         ; increment 16-bit per-station counter at page 8 [4Fh*8 + R0] (R0 0=polls/ok, 4=timeouts, 6=errors) (?)
+4720  POLL_NEXT_STATION        ; reload messages, advance station 4Fh (wrap at setup count), count down cycles 55h-57h (end -> stop), then send next poll
+481E  POLL_SLAVE_LOOP          ; slave: wait for a received message matching ours, then raise RTS/CTS and send the response
+4984  POLL_RX_MATCH_MSG        ; compare received buffer (page 0) with expected message(s), 8Fh = station-ID token; sets 24h.3 on match
+4A6F  POLL_STN_BITMASK         ; B = A = 1 << R7 (station bit) in master mode, else 1
+4A7F  POLL_GET_TX_CHAR         ; JTBL_833E mode 3: next char of current poll/ack message (descriptor B8h), 8Fh -> station ID; C=1 at end
+4AF1  POLL_START               ; mode 3 line start (8366h): read POLL setup (master/slave, T.O., cycles from 7DE0h), load messages, go to 145Dh
+4B7C  POLL_LOAD_MSGS           ; load message numbers from page 3 @R0 nibbles into descriptors (B8h tx, BEh rx / per-station C4h+6n)
+4B85  POLL_LOAD_MSGS_A         ; alternate entry of POLL_LOAD_MSGS with message number in A
+
+# --- XMIT (mode 9): character sets, keyboard hex send, message generator ----------------------
+DATA  4BB7  4C16  CHARSET_ASCII_TBL  ; 95 printable ASCII chars "ABC..xyz0..9 !\"#.." (character-set test message)
+DATA  4C16  4C71  CHARSET_EBCD_TBL   ; 91-byte 6-bit EBCD character set (?)
+DATA  4C71  4CA9  CHARSET_BAUDOT_TBL ; 56-byte 5-bit Baudot character set
+DATA  4CA9  4D08  CHARSET_EBCDIC_TBL ; 95-byte EBCDIC character set (C1..E9, 81..A9, F0..F9, specials)
+4D08  XMIT_START               ; mode 9 line start (8378h): load counts/pads/sync, X-ON/X-OFF chars (62h/63h), select char set / keyboard / user message
+4DD6  XMIT_CHARSET_BY_LEVEL    ; TBL_4DCA code 0/5: pick char set by setup byte 1 & 3 through word table 4DDFh
+DATA  4DDF  4DE7  XMIT_CHARSET_SUBTBL ; word table: EBCDIC, ASCII, EBCD, Baudot generators
+4DE7  XMIT_CHARSET_ASCII       ; copy ASCII char set (5Fh bytes) into page 3 buffer 98h
+4E02  XMIT_CHARSET_EBCDIC      ; copy EBCDIC char set (5Fh bytes) into page 3 buffer 98h
+4E0E  XMIT_CHARSET_BAUDOT      ; copy Baudot char set (38h bytes) into page 3 buffer 98h
+4E1A  XMIT_CHARSET_EBCD        ; copy EBCD char set (5Bh bytes) into page 3 buffer 98h (?)
+4E26  XMIT_SET_BUF_LEN         ; set char-set buffer length A (page 3 6Eh, 50h) and pointer 98h (6Dh, 51h); R0=98h
+4E39  XMIT_ISR_TX_EVEN         ; mode 9 SCC Tx-empty ISR, even channel: next char from XMIT_GET_TX_CHAR or reset Tx int (X-OFF hold)
+4E59  XMIT_ISR_RX_EVEN         ; mode 9 SCC Rx ISR, even channel: trap check, X-ON/X-OFF flow control, message-end count (sync)
+4EAB  XMIT_ISR_TX_ODD          ; mode 9 SCC Tx-empty ISR, odd channel
+4ECB  XMIT_ISR_RX_ODD          ; mode 9 SCC Rx ISR, odd channel
+4F1D  XMIT_KBD_HEX_LOOP        ; mode 9 keyboard transmit: collect two hex digits (60h/61h) from keys, dispatch keys via TBL_4FAE
+4F41  XMIT_KBD_SEND_HEX_BYTE   ; send the entered hex byte now (async: write SCC data if CTS, else hold); sync: queue in 5Fh
+4F99  XMIT_KBD_OPTION_PREV     ; key: step option field page 2 9Ch bits 2-3 down (322Ch) (?)
+4F9F  XMIT_KBD_OPTION_NEXT     ; key: step option field page 2 9Ch bits 2-3 up (3241h) (?)
+4FA5  TX_APPLY_PARITY_MASK     ; if parity flags 22h.0 and 22h.1 set (mark parity) OR A with parity bit mask 41h
+4FC4  XMIT_GET_TX_CHAR         ; JTBL_833E mode 9: next char (sync pair 39h/3Ah, pads, char set, user msg, repeats, keyboard byte); C=1 = done
+
+# --- SCC interrupt handlers -----------------------------------------------------------------
+513B  SCC_EXT_STATUS_ISR_EVEN  ; Ext/Status ISR even channel (modes 1,2,3,7,9): break/abort, DCD/CTS changes -> holds, Rx/Tx enable, timer 1
+5394  SCC_SPECIAL_RX_ISR_EVEN  ; Special-Rx ISR even ch (modes 1,9): overrun -> stop; BERT: parity (61h-63h), framing, CRC (page 3 84h) counts; then Rx handler
+5409  SCC_EXT_STATUS_ISR_ODD   ; Ext/Status ISR odd channel (modes 1,2,3,7,9)
+55DD  SCC_SPECIAL_RX_ISR_ODD   ; Special-Rx ISR odd channel (modes 1,9)
+5652  CNT_FRAME_BREAK_ERR_INC        ; set error flag 20h.2, increment 24-bit counter page 3 87h (framing errors / break) (?)
+566C  SCC_ISR_EXIT_EVEN        ; WR0 even = 38h (reset highest IUS), restore context, RETI (also the "ignore" handler)
+567F  SCC_ISR_EXIT_ODD         ; WR0 odd = 38h (reset highest IUS), restore context, RETI
+5692  BERT_ISR_RX_ODD          ; mode 1 Rx ISR odd ch: pattern sync search (96h/16h, bit shift 97h), sync loss (8Dh), parity, X-ON/OFF, buffer to page 0
+5BC3  BERT_ISR_RX_EVEN         ; mode 1 Rx ISR even channel (mirror of BERT_ISR_RX_ODD)
+
+# --- SCC programming helpers ----------------------------------------------------------------
+60F4  SCC_CALC_TC_X1           ; BRG time constant = 1843200 / speed(R3:R4) - 2 -> R6:R7 (DPTR<-R1:R2 saved/restored)
+6105  SCC_CALC_TC_X16          ; BRG time constant = 115200 / speed - 2 -> R6:R7 (x16 clock)
+6116  SCC_CALC_TC_X32          ; BRG time constant = 57600 / speed - 2 -> R6:R7 (x32 clock)
+6141  SETUP_GET_SPEED_WORD     ; R3:R4 = word at page 2 [R2+5] (setup TX speed), R1 -> it
+614E  SETUP_GET_NEXT_WORD      ; R3:R4 = word at page 2 [R1+1] (next speed field)
+6158  SCC_SHADOW_SET_SYNC      ; set WR6/WR7 shadows (sync chars/idle 7Fh/55h/FFh by mode) for both channels from R4:R5
+61F8  SCC_SHADOW_SET_WR11_WR14 ; A -> WR11 (clock source), R3 -> WR14 (BRG/DPLL) shadows of both channels
+6209  SCC_SHADOW_SET_TC_ODD    ; R7:R6 -> WR12/WR13 shadow (page 3 63h/64h) odd channel
+620D  SCC_SHADOW_SET_TC_EVEN   ; R7:R6 -> WR12/WR13 shadow (page 3 56h/57h) even channel
+6218  XRAM_FILL_INCREMENTING   ; store A, A+1, ... at XRAM @R0 for R2 bytes (unreferenced) (?)
+621E  SCC_STOP_AND_RESET       ; end transmission: (BOP) send abort/flag idle, disable ints, Tx off; channel reset via WR9; sync LED off
+62AF  SCC_WRITE_SHADOW_REGS    ; copy R2 shadow bytes @R0 to SCC registers @DPTR (DPTR += 2 per register)
+62B7  SCC_RX_ENABLE_EVEN       ; WR3 even |= Rx enable (shadow 50h), clear status 3Fh
+62C5  SCC_TX_ENABLE_RTS_EVEN   ; WR5 even |= RTS + Tx enable (shadow 51h)
+62D2  SCC_RX_ENABLE_ODD        ; WR3 odd |= Rx enable, clear 3Eh; raise DTR (WR5 odd) unless page 3 67h/68h set (then task flag 2Eh.2)
+62F5  SCC_TX_ENABLE_ODD        ; WR5 odd |= Tx enable (shadow 5Eh)
+6300  SCC_RX_DISABLE_EVEN      ; clear hold 3, WR3 even Rx off, WR15 even = 0
+631B  SCC_RX_DISABLE_ODD       ; clear hold 5, WR3 odd Rx off
+632E  SCC_RX_START_EVEN        ; if DCD (RR0 bit3) even: enable Rx; else enable DCD interrupt and post hold 3 (RECV HOLD CD)
+635D  SCC_RX_START_ODD         ; if DCD odd: enable Rx odd; else enable DCD interrupt and post hold 5
+638C  SCC_TX_OFF_RTS_EVEN      ; WR5 even: clear Tx enable and RTS
+639C  SCC_TX_OFF_RTS_ODD       ; WR5 odd: clear Tx enable and RTS
+63AC  SCC_TX_START_ODD         ; transmit on odd ch: (half duplex) wait no DCD, raise RTS, wait CTS (hold 0) then Tx enable + first char
+641F  TX_SEND_FIRST_CHAR       ; prime transmitter: async first char / sync SYN pair / BOP CRC reset, first byte, WR10 CRC preset+abort, reset EOM
+650B  SCC_TX_START_EVEN        ; transmit on even ch: CTS check (hold 1), half-duplex DCD check (hold 4), RTS, Tx enable, first char
+6593  TX_GET_NEXT_CHAR         ; per-mode next transmit char via JTBL_833E indexed by 32h (C=1: nothing to send)
+659C  SCC_DCD_IE_ON_EVEN       ; WR15 even |= DCD interrupt enable (shadow 59h)
+65AA  SCC_CTS_IE_ON_ODD        ; WR15 odd |= CTS interrupt enable (shadow 66h)
+65B8  SCC_CTS_IE_ON_EVEN       ; WR15 even |= CTS interrupt enable
+65C6  SCC_DCD_IE_ON_ODD        ; WR15 odd |= DCD interrupt enable
+65D4  SCC_MIE_ON               ; WR9 = 19h (master int enable, status high, VIS), A preserved
+65DF  SCC_MIE_OFF              ; WR9 = 00h (master interrupts off), A preserved
+65E9  SCC_RESET_EXT_INT_EVEN   ; WR0 even = 10h (reset ext/status interrupts)
+65F0  SCC_RESET_EXT_INT_ODD    ; WR0 odd = 10h (reset ext/status interrupts)
+65F7  SCC_ERROR_RESET_EVEN     ; WR0 even = 30h (error reset)
+65FE  SCC_ERROR_RESET_ODD      ; WR0 odd = 30h (error reset)
+6605  LED_SYNC_ON              ; set output latch bit 3 (2Dh.3): sync/data indicator on (?)
+660E  LED_SYNC_OFF             ; clear output latch bit 3 (2Dh.3): sync/data indicator off (?)
+
+# --- ECHO (mode 2) --------------------------------------------------------------------------
+6617  ECHO_TASK_LOOP           ; echo task: wait for buffered data, start Tx (RTS/CTS), wait until sent, turnaround, drop RTS, repeat
+671B  ECHO_TURNAROUND_DELAY    ; delay depending on the setup speed (about one character time) before echoing
+6758  ECHO_GET_TX_CHAR         ; JTBL_833E mode 2: next char from page 0 echo buffer (49h read idx, 4Ah/50h count); C=1 empty
+678C  ECHO_START               ; mode 2 line start (8363h): IMMED/BUF'D flag 22h.3, clear buffer indices, go to 145Dh
+67BD  ECHO_ISR_TX_EVEN         ; mode 2 Tx-empty ISR even channel: send buffered char or finish (sync/BOP via 39B7h)
+67FF  ECHO_ISR_RX_EVEN         ; mode 2 Rx ISR even channel: receive char (3B46h) into page 0 echo buffer

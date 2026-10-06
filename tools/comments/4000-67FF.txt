@@ -1,0 +1,1322 @@
+# Comments for 4000h-67FFh.  EVEN = SCC registers FD00+2n (ch B), ODD = FD00+2n+1 (ch A).
+# Page-3 SCC shadows: even 4Dh WR4, 4Eh WR1, 50h WR3, 51h WR5, 52h/53h WR6/7, 54h WR10, 55h WR11,
+# 56h/57h WR12/13, 58h WR14, 59h WR15; odd = +0Dh (5Ah WR4, 5Bh WR1, 5Dh WR3, 5Eh WR5, 5Fh WR6,
+# 61h WR10, 62h WR11, 63h/64h TC, 65h WR14, 66h WR15).
+
+@4022
+| Formats a binary-converted counter for display. CONV_BCD_UNPACK_ASCII first expands the
+| packed
+| BCD at page 1 F4h.. into ASCII digits (page 1), then leading '0' characters are skipped from
+| the
+| most significant end (DPTR counts down, R2 = remaining digits). If 5 digits or fewer remain,
+| the last 5 digit positions are copied as a plain number; otherwise 3 significant digits are
+| copied followed by 'e' and a single exponent digit (R2-3), e.g. "123e4".
+| In: R2 = number of BCD bytes, R0 = destination in page 2.  Out: page 2 @R0.., P1 = page 2.
+=4022 page 1: BCD work area F4h..
+=4025 unpack BCD -> ASCII digits, DPTR -> msd
+=4028 skip leading '0' digits
+=4030 R2 - 6 >= 0 -> more than 5 digits -> exponent
+=4035 <= 5 digits: copy fixed 5 positions F8h..F4h
+=403A copy loop: read page 1, write page 2
+=4048 long number: 3 leading digits from msd
+=4060 'e'
+=4064 exponent digit = '0' + (R2 - 3)
+
+@4069
+| Unpacks R2 packed-BCD bytes (page 1 F4h upwards, least significant byte first) into 2*R2
+| ASCII digits stored from page 1 F4h+2*R2-1 downwards (high nibble first), working from the
+| top so the source is not overwritten before use. Page 1 must be selected.
+| Out: DPL -> most significant digit, R2 = number of digits (2*R2), R3 = same.
+=4069 base of BCD area
+=406C R3 = 2*R2 digits
+=4072 remember msd address for return
+=407B loop: high nibble -> '0'..'9'
+=4085 low nibble -> next lower position
+=4091 DPL = msd position, R2 = digit count
+
+@4098
+| Converts a 24-bit binary value (R4 = low, R5, R6 = high, little-endian) to packed BCD.
+| The value is stored at page 1 EEh..F0h and the shared conversion of CONV_BIN_IRAM_TO_BCD
+| (entry 40BEh) is used with R2 = 3 bytes and the 24-bit power table POW10_24BIT_TBL.
+| In: R4:R5:R6, R0 = destination (page 1).  Out: packed BCD at page 1 @R0.. (P1 restored).
+=4098 save caller's page
+=409D work copy at page 1 EEh..
+=40A9 continue in the common converter
+
+@40AB
+| Converts an R2-byte (3 or 4) little-endian binary number from internal RAM @R1 into packed
+| BCD at page 1 @R0 (least significant digits first, R0 advances by R2 bytes). Algorithm:
+| repeated subtraction of 10^n (from POW10_32BIT_TBL, 10^9..10^1, or POW10_24BIT_TBL for
+| 3 bytes, 10^7..10^1); the count per power is one decimal digit, written alternately into the
+| high and low nibble of the output byte (R6 toggles). The final remainder is the units digit.
+| In: R1 = IRAM source, R2 = byte count, R0 = page 1 destination.  P1 saved/restored.
+=40AB save caller's page
+=40B2 copy value to the page 1 work area EEh..
+=40BE common entry (also from CONV_BIN24_TO_BCD)
+=40CC 4 bytes: 9 powers (10^9..10^1)
+=40CE 3 bytes: use the 24-bit table, 7 powers
+=40DA step table pointer back to restart this power
+=40EC subtract 10^n (multi-byte, LE) from work value
+=40F6 count successful subtractions in R5
+=40F7 no borrow -> subtract again
+=410F borrow: add 10^n back (restore)
+=411A R6=1: digit goes into low nibble, move dest down
+=4125 R6=0: digit goes into high nibble
+=412D all powers done: units digit into low nibble
+=4137 next power of ten
+
+@4178
+| Packed-BCD long division, used for the BERT/BLERT ratios (errors / bits). The dividend at
+| page 1 @R0 and divisor at page 1 @R1 are R2-byte BCD numbers (LSB first). Each quotient digit
+| is found by repeated BCD subtraction (99h-x + carry, DA A) counting in R5, then the divisor
+| is added back once, the dividend is shifted one digit left (nibble shift across all bytes)
+| and the digit is stored packed (R6 toggles nibble) at page 1 @DPTR (DPL = R3, going down).
+| R7 = number of quotient digits (10, or 12 when R2 = 5). P1 saved/restored.
+=4178 save caller's page
+=417F DPTR = quotient destination (page 1 offset R3)
+=418B 10 digits normally
+=4190 12 digits for 5-byte operands
+=419F BCD subtract: A = 99h + C - divisor digit pair
+=41A9 + dividend, decimal adjust (ten's complement add)
+=41B8 count the subtraction
+=41B9 no borrow -> subtract again
+=41C4 borrow: add divisor back (restore)
+=41CE shift dividend left by one BCD digit
+=41F2 store digit R5 in the high nibble
+=41FC store digit R5 in the low nibble, next byte
+=4208 next quotient digit
+
+@4212
+| Two consecutive XRAM bytes @R1 -> four hex ASCII characters @R0 (calls BYTE_TO_HEX_XRAM
+| twice). R1 += 2, R0 += 4.
+
+@4219
+| Reads the byte at XRAM @R1 (current page) and falls into A_TO_HEX_ASCII after incrementing
+| R1.
+
+@421A
+| Entry used when A already holds the byte: increments R1 (the caller's source pointer) and
+| converts A to two hex digits at XRAM @R0.
+
+@421B
+| A -> two hex ASCII digits: DIV AB by 16 splits the nibbles, each nibble indexes the
+| "0123456789ABCDEF" string at 422Bh. Writes XRAM @R0, @R0+1; R0 += 2. Uses B and DPTR.
+| Note: bytes 423Bh-4241h after the string are an unnamed helper (2 x LCALL 4242h, RET)
+| that converts four hex characters into two bytes.
+=421B split into high (A) and low (B) nibble
+=421F hex digit string
+
+@4242
+| Two hex ASCII characters at XRAM @R0 (R0 += 2) are converted with HEX_ASCII_TO_NIBBLE and
+| combined into one byte, stored at XRAM @R1 (R1 += 1). Uses B.
+=4247 high nibble
+=424F combine with low nibble
+
+@4254
+| Converts one ASCII hex digit in A to its value: A - '0'; below '0' gives 0, '0'..'9' give
+| 0..9; anything above '9' is reduced by 7 more so 'A'..'F' give 0Ah..0Fh. No range check
+| above 'F'. Returns the value in A.
+=4254 A - '0' (C=1 when A >= '0')
+=4258 0..9 -> done
+=425D letters: subtract 7 more ('A' -> 0Ah)
+=4260 below '0' -> 0
+
+@4262
+| Copies R2 bytes from code memory @DPTR to XRAM @R0 (current page). DPTR and R0 advance.
+
+@426A
+| Copies a 00h-terminated string from code @DPTR to XRAM @R0 (terminator not copied).
+| Out: DPTR -> the 00h byte (callers use INC DPTR to reach a following string), R0 -> next
+| byte.
+=426C 00h = end of string
+
+@4275
+| As COPY_STR0_TO_XRAM, but the string ends with FFh (FFh not copied).
+=4277 FFh = end of string
+
+@4280
+| Computed jump: A is doubled (carry into DPH for indexes >= 128), the big-endian word at
+| DPTR+2A is pushed low byte first, high byte second, and RET "returns" into the target. Never
+| returns to the caller; the target inherits all registers except A/B.
+| In: A = index, DPTR = table of big-endian 16-bit addresses.
+=4281 A = 2*index, C = overflow
+=4284 index >= 128: next table page
+=4288 low byte of the entry first
+=428E then the high byte -> RET pops the target
+
+@4292
+| Loads a big-endian word from XRAM @R1 (R1 += 2) into R2:R3 and falls into WORD_TO_DEC5.
+
+@4298
+| Converts R2:R3 (high:low) into 5 ASCII decimal digits at XRAM @R0 with leading zeros.
+| For each power (-10000, -1000, -100, -10 from POW10_NEG_TBL) the negative value is added
+| until the result would go below zero; the count is the digit. The rest is the units digit.
+| WORD_TO_DEC3/DEC4 enter the same loop with fewer powers. R0 += digits; uses R4-R7, B, DPTR.
+=4298 4 powers for 5 digits
+=429D R4:R5 = next negative power of ten
+=42A7 try value + (-10^n)
+=42AD carry = no underflow -> count it, keep result
+=42B5 store the digit
+=42BC remaining value = units digit
+
+@42C2
+| R2:R3 -> 3 ASCII digits @R0 (starts the WORD_TO_DEC5 loop at -100, two powers).
+=42C4 table entry -100
+
+@42C9
+| R2:R3 -> 4 ASCII digits @R0 (starts the WORD_TO_DEC5 loop at -1000, three powers).
+=42CB table entry -1000
+
+@42D8
+| Parses ASCII decimal digits at XRAM @R0 into a 16-bit binary value R2:R3 = R2:R3*10 + digit,
+| stopping at the first non-digit (that character is consumed). Overflow beyond 16 bits is
+| ignored. The result is also stored big-endian at XRAM @R1 (R1 += 2).
+| In: R0 = text, R1 = destination.  Out: R2:R3, XRAM @R1.., R0 past the terminator.
+=42DC next character
+=42DE below '0' -> end
+=42E3 above '9' -> end
+=42EB low byte * 10
+=42F4 high byte * 10 + carry from the low product
+=42FA add the digit
+=4302 store result big-endian at @R1
+
+@4309
+| Fills the LCD line-1 buffer (page 2 C2h..D9h, 24 bytes) with spaces and writes the 0Fh end
+| mark at DAh. Page 2 must be selected.
+
+@430E
+| Same as DISPBUF1_CLEAR for the line-2 buffer (page 2 DBh..F2h, end mark at F3h).
+=4311 24 spaces
+=4319 0Fh = end-of-line mark
+
+@431D
+| Menu "back to the mode's main screen": clears the edit mode byte (page 2 B0h) and dispatches
+| on the current menu/mode number 31h through TBL_843F (per-mode main-screen handlers). Reached
+| by LJMP from many menu handlers; ERROR_BEEP_AND_RETURN re-enters at 4322h.
+=431D edit mode B0h = 0 (page 2 assumed)
+=4322 entry with A = menu number 31h
+
+@4324
+| Dispatch index A through TBL_843F (per-mode main-screen handlers) without clearing B0h.
+| Used by the key task (8C48h, 8C99h) with an explicit mode index.
+
+@432A
+| R1 = 16 * (31h): offset of the current mode's 16-byte setup record in page 2 (records start
+| at
+| offset 0). The caller must have page 2 selected before reading through R1.
+
+@4334
+| Copies R7 bytes from XRAM page R3 offset R1 to page R2 offset R0, switching P1 for every
+| byte; when R0 or R1 wraps past FFh the corresponding page register is incremented, so
+| copies may cross page boundaries. P1 is saved/restored. R3/R2 are full P1 values (E0h+page).
+=4336 source page
+=4339 destination page
+=433D destination wrapped -> next page
+=4342 source wrapped -> next page
+
+@434B
+| A (0..255) -> three ASCII decimal digits at XRAM @R0 (hundreds by DIV 100, tens/units by
+| DIV 10). R0 += 3.
+
+@4364
+| Writes 51h to page 2 C1h, the cursor/display position used by the key loop (51h = no
+| cursor / home state (?)). DPTR is changed.
+
+@436B
+| Clears the "edit active" flag (page 2 AEh.6) and dispatches on mode 31h through TBL_8453
+| (per-mode re-dispatch handler after a run or menu change). Does not return.
+=4372 AEh.6 = field edit active
+=4375 per-mode re-dispatch table
+
+@437D
+| TBL_8453 entry for modes 2 (ECHO) and 9 (XMIT): select page 2 and continue in TIMER_RESET_ARM
+| (78C0h), which clears the elapsed timer and re-arms the start/stop lead triggers.
+
+@4383
+| Enters menu/mode A: stores it in 31h, calls the menu's init handler (MENU_INIT_CURRENT) to
+| fill the LCD buffers, reads the code nibble of the setup record (result unused here (?)), and
+| continues in MENU_SHOW_AND_WAIT which suspends until the next key.
+=4383 31h = current menu/mode
+
+@438E
+| Sets the key-loop edit mode byte (page 2 B0h) to 0 (menu, no field editing), resets the
+| cursor state and yields to the key task. The code after the caller's LCALL is the
+| continuation (YIELD_TO_KEY_LOOP saves the return address). MENU_SHOW_AND_WAIT_1 enters at
+| 438Fh with A = 1.
+=438F page 2 B0h = edit mode for KBD_KEY_TASK
+=4399 suspend; continuation = caller's return address
+
+@439C
+| As MENU_SHOW_AND_WAIT but with edit mode B0h = 1 (option-select field, used by
+| FIELD_EDIT_HANDLER).
+
+@43A0
+| Calls the init handler of menu 31h through MENU_INIT_TBL (8467h): it builds the LCD line
+| buffers. Then line 2 gets the compact setup summary (SETUP_SUMMARY_TO_LINE2). Common tail
+| (43B1h): while a test is running (22h.4) the first character of line 1 is set to FEh (special
+| marker / hidden character (?)).
+=43A5 JUMP_TABLE_DISPATCH returns here via the handler RET
+
+@43AE
+| Alternative init: shows the elapsed-timer screen (TIMER_SHOW) instead of the menu text, then
+| the common tail of MENU_INIT_CURRENT (FEh marker while running).
+=43B1 22h.4 = test running
+=43B4 FEh into line-1 buffer position 0
+
+@43BB
+| Copies two consecutive 00h-terminated code strings at DPTR into the LCD line-1 (page 2 C2h)
+| and line-2 (DBh) buffers. Page 2 must be selected.
+=43C0 skip the 00h terminator of the first string
+
+@43C7
+| A = byte 5 of the current mode's setup record (page 2 [16*31h + 5]); R1 points to it.
+
+@43D0
+| A = low nibble of byte 0Bh of the setup record (character code: ASCII/EBCDIC/...); R1 ->
+| byte.
+| Note: uses A from SETUP_REC_PTR (= R1) for the addition.
+
+@43DA
+| A = byte 1 & 03h of the current setup record (code level / variant field); R1 -> byte 1.
+
+@43E2
+| A = byte 0 & 0Fh of the current setup record; R1 -> byte 0.
+
+@43E9
+| A = byte 0 >> 4 of the current setup record; R1 -> byte 0.
+
+@43F1
+| A = bit 4 of byte 2 of the current setup record; R1 -> byte 2.
+
+@43FB
+| A = byte 2 & 03h (protocol: async/sync/BOP...) and B = full byte 2 of the setup record.
+
+@4406
+| A = byte 1 >> 4 of the current setup record; R1 -> byte 1.
+
+@440F
+| Error exit from a menu handler: queues status message A (MSG_QUEUE_PUSH), discards the
+| caller's return address (two POPs), requests beep pattern 4 and jumps back into the mode's
+| main screen (431Dh/4322h with A = 31h... via TBL_843F). Never returns.
+=4412 drop the caller's return address
+=4416 beep pattern 4 = error beep
+=441B back to the mode's main screen
+
+@441E
+| Suspends the current menu code until the next key: pops the caller's return address into
+| page 2 B2h (high) / B3h (low) and jumps to KBD_KEY_TASK. When a key arrives, the key task
+| resumes at that saved address, so the instructions after "LCALL YIELD_TO_KEY_LOOP" are the
+| key handler (key code then in A).
+=4421 low byte of the return address (popped first)
+=4427 high byte
+=442D wait for a key in the key task
+
+@4430
+| Increments the field position (page 2 B1h) and the LCD cursor position (C1h).
+
+@443D
+| Sets field position B1h = A and cursor position C1h = B (page 2).
+
+@4448
+| Reads a 16-bit word from page 1 at offset A: B = byte [A], A = byte [A+1]. P1 is saved and
+| restored.
+
+@4460
+| Index = (code nibble of setup byte 0Bh) * 4 + (byte 1 & 3); returns SETUP_LOOKUP_TBL[index]
+| (4471h), a 0..3 value (character width/level class (?)).
+
+@448A
+| Puts the hex digit of R7 (as ASCII) into page 2 F8h, used as variable text in message 7, and
+| exits through ERROR_BEEP_AND_RETURN with message code 7.
+=448D hex digit string at 422Bh
+=4498 status message 7
+
+@449D
+| Option-field editor. Called with DPTR = field descriptor (word: pointer to an FFh/00h option
+| text list, byte 2 = highest option index, bytes 3.. = LCD column per option (?)) and A = the
+| current option. Saves A at page 2 FAh, DPTR at FBh/FCh and the caller's return address at
+| FEh/FFh (the code after "LCALL FIELD_EDIT_HANDLER" is the continuation that receives the
+| result). Then falls into FIELD_EDIT_SHOW_OPTION.
+=44A0 FAh = current option index
+=44AB FEh/FFh = caller's continuation
+
+@44B4
+| Displays the current option: copies the descriptor's text into the line-2 buffer (DBh), puts
+| FEh at the option's column (cursor marker), sets edit mode 1 and waits for a key
+| (MENU_SHOW_AND_WAIT_1). The key index returned by the key task dispatches through TBL_4536:
+| keys 3,5,6,7,10 leave the field (FIELD_EDIT_EXIT_*), 8/9 step the option, others beep.
+=44C1 descriptor: text pointer high/low
+=44C7 byte 3+option = column of this option
+=44D2 option text into line 2
+=44D9 FEh marker at the option column
+=44DC wait for key, continuation at 44DFh
+=44DF dispatch the key index
+
+@44E5
+| Field-editor exit key (TBL_4536 index 3): return to the caller's continuation with R1 = 1
+| and A = selected option.
+
+@44EA
+| Field-editor exit key (index 5): R1 = 2, A = option.
+
+@44EF
+| Field-editor exit key (index 6): R1 = 3, A = option.
+
+@44F4
+| Field-editor exit key (index 7): R1 = 4, A = option.
+
+@44F9
+| Next-option key (index 8): increments the option in FAh unless it equals the maximum in
+| descriptor byte 2, then redisplays.
+=4509 at the maximum -> unchanged
+
+@4517
+| Previous-option key (index 9): decrements the option in FAh unless it is 0, then redisplays.
+
+@4523
+| Field-editor exit key (index 10): R1 = 0, A = option.
+
+@4528
+| Pushes the continuation saved in page 2 FEh/FFh, loads A = option (FAh) and RETs into the
+| code following the original LCALL FIELD_EDIT_HANDLER. R1 holds the exit-key code.
+=4528 push saved continuation (low, high)
+=4534 A = selected option
+
+@454C
+| Starts hex/text entry: CURSOR_SET (A = field position, B = cursor), edit mode 3 in page 2
+| B0h, then suspends in YIELD_TO_KEY_LOOP; the caller's following code receives the keys.
+
+@4553
+| As INPUT_FIELD_MODE3 with edit mode 2 (numeric entry (?)).
+=4558 B0h = edit mode
+
+@455F
+| Prints R2 bytes from XRAM @DPTR (current page) with PRINT_CHAR, then the configured newline.
+
+@456A
+| Prints the LCD line-1 buffer (page 2 C2h): at most 16 characters, skipping FFh/FEh marker
+| bytes and stopping at the 0Fh end mark. PRINT_DISPBUF2 enters at 456Dh.
+=4570 max 16 characters
+=4574 FFh = filler -> skip
+=4579 FEh = cursor marker -> skip
+=457E 0Fh = end of line
+
+@4588
+| Prints the LCD line-2 buffer (page 2 DBh) via the PRINT_DISPBUF1 loop.
+
+@458D
+| Prints R2 bytes from code memory @DPTR.
+
+@4596
+| Prints a 00h-terminated string from code memory @DPTR.
+
+@45A1
+| Prints R2 spaces.
+
+@45A9
+| PRINT_DISPBUF2 followed by PRINT_NEWLINE (falls through).
+
+@45AC
+| Prints the configured line end: the two newline characters at page 2 9Fh and A0h, then
+| (A1h & 0Fh) pad characters taken from A2h (# OF PADS / PAD CHARC). P1 saved/restored.
+=45B1 newline character 1
+=45B8 newline character 2
+=45BF number of pads
+=45C8 pad character
+
+@45D4
+| POLL simulator task (mode 3), started from the line-start code. If the instrument is slave
+| (22h.3 = 0) it continues in POLL_SLAVE_LOOP. Master loop (45DAh): waits until the poll
+| message is sent (24h.5 = tx done, TASK_SLEEP_MS 1), waits for "all sent" (RR1.0) in async,
+| drops RTS (WR5 TxEn off), then waits for the response with a timeout of 54h x 100 ms
+| (4Eh = 100 x 1 ms). POLL_RX_MATCH_MSG compares the received characters. On timeout the
+| station's timeout counter (R0=4) or, without conditional retransmit, the error counter (6) is
+| incremented and the next station is polled (POLL_NEXT_STATION). A conditional "IF T.O./ComEr
+| TX usr" message (21h.2/21h.3/21h.4, setup 42h/43h) can be sent instead (?).
+| Runs as a cooperative task: TASK_EXIT when the test is stopped (21h.6).
+=45D4 22h.3 = master
+=45DA 21h.6 = stop request -> end task
+=45E0 24h.5 = transmission finished
+=45EA async: wait until all sent (RR1 bit 0)
+=45FA 24h.2 = half duplex / RTS controlled
+=4603 drop Tx enable on the transmit channel
+=4616 RTS turnaround delay (15 ms or 39h ms in BOP)
+=462B clear XMIT HOLD CTS message (0 odd / 1 even)
+=4639 WR15 = 0: no ext/status interrupts
+=4643 response wait loop
+=4649 24h.3 = response received/matched
+=4651 compare received buffer
+=4656 1 ms x 100 = 100 ms tick, 54h = timeout units
+=4668 timeout: trap on timeout if armed
+=4671 count timeout for this station
+=4679 no response handling: receiver off
+=468A count error for this station
+=4695 send conditional message (setup 43h)
+=469D response received
+=46BD 21h.3 = send-on-comm-error condition
+=46C3 which station answered (52h -> descriptor index)
+=46DC station mismatch -> send user message
+=4703 good response: count it (offset 0)
+
+@470A
+| Increments the 16-bit per-station counter at page 8 offset (4Fh * 8 + R0), where 4Fh is the
+| current station index. R0 = 0 good responses, 4 timeouts, 6 errors (?). Leaves page 8
+| selected.
+=470F station record = 8 bytes
+
+@4720
+| Advances to the next station: resets the received-message descriptor pointer (6Fh/70h =
+| C4h/1), reloads the poll messages, and if the last station (setup byte 0Eh & 1Fh) was
+| polled, wraps 4Fh to 0 and decrements the 24-bit cycle counter 55h-57h unless continuous
+| (21h.0). When it underflows the test ends (22h.6 set, 22h.4 cleared, TASK_EXIT).
+| 4767h then starts the next poll: timeout from setup byte 0Fh + 1, receiver/interrupt
+| setup, optional inter-poll delay (page 3 4Ch x 10 ms), reset of buffers and the SCC
+| (WR4, WR6, WR0 30h = error reset), receiver start and transmission (SCC_TX_START_*).
+=4723 reset expected-response descriptor pointer
+=473C number of stations
+=473F not the last station -> 4Fh++
+=4742 21h.0 = continuous run
+=4745 decrement 24-bit cycle count 55h-57h
+=4756 all cycles done: stop the test
+=4760 wrap to station 0
+=4767 send next poll
+=4777 response timeout (x 100 ms) + 1
+=478A half duplex / sync: receiver off, WR15 = 0
+=47A2 page 3 4Ch = delay between polls (x 10 ms)
+=47B4 clear per-poll state and buffer indexes
+=47CC rewrite WR4 of the line channel
+=47DB rewrite WR6 (sync/address)
+=47F3 WR0 = 30h: error reset
+=47F6 full duplex: start the receiver first
+=480F transmit on even or odd channel, back to wait loop
+
+@481E
+| POLL slave loop: yields (TASK_YIELD) until POLL_RX_MATCH_MSG reports a complete message,
+| on a mismatch resets the receive state (WR0 30h) and keeps listening. When the poll matched
+| (24h.3), it waits until reception ends, turns the receiver off, applies the response delay
+| (page 3 4Ch x 10 ms), counts the poll and sends the response (ACK message) with the same
+| SCC sequence as the master, waits for the end of transmission, drops RTS, clears the CTS
+| hold message and loops.
+=481E stop request -> end task
+=4824 24h.3 = matching poll received
+=4827 let other tasks run
+=4835 mismatch: reset receive state
+=4849 WR0 = 30h error reset on the receive channel
+=4859 matched: wait until the frame has ended
+=487B receiver off, ext/status IE off
+=4893 response delay page 3 4Ch x 10 ms
+=48A5 count received poll
+=48AA load response message
+=48CB rewrite WR4/WR6 and reset errors
+=48F5 full duplex: restart receiver
+=490E start transmission
+=4919 wait for transmission done (24h.5)
+=4929 async: wait all sent (RR1.0)
+=4955 half duplex: RTS turnaround delay, drop RTS
+=496A clear XMIT HOLD CTS message
+=4974 WR15 = 0, listen again
+
+@4984
+| Compares the characters received so far (page 0 buffer, read index 49h, count 4Ah taken
+| atomically with interrupts off) with the expected message. Without new data it returns
+| C = bit 0 of the channel status (3Eh/3Fh). For each received byte the expected message bytes
+| are read through USER_MSG_NEXT_BYTE (descriptor at 52h, normally BEh; in master mode the
+| per-station descriptors C4h+6n are tried in turn, R7 = station number). The token 8Fh in the
+| message stands for the station ID (page 0 [2*4Fh+2]); sync characters 39h/3Ah are skipped in
+| sync mode; bytes are compared after masking with 40h (character width). On a mismatch the
+| descriptor is reloaded (USER_MSG_GET_DESC) and the next station tried. A complete match sets
+| 24h.3 and stores the matching station (6Dh/6Eh). Returns C = 0.
+=4984 read and clear the received count atomically
+=4991 no data: C = status bit 0 of the channel
+=4996 R3 = number of new bytes, 25h.5 = data seen
+=49A1 expected message descriptor BEh (slave)
+=49A4 master: start with station descriptors C4h..
+=49B5 station ID table pointer (page 0)
+=49C7 received byte
+=49CB next expected byte; 25h.6 = end of message
+=49D2 8Fh = station-ID token
+=49E7 sync mode: skip SYN characters
+=49FB 80h in message = wildcard (?)
+=4A01 compare (masked to character width)
+=4A04 mismatch: reload descriptor, try again
+=4A21 byte matched
+=4A26 master: advance to the next station descriptor
+=4A42 next received byte
+=4A4B whole message matched: remember station
+=4A6B 24h.3 = match found
+
+@4A6F
+| Returns B = A = 1 << R7 (bit for station R7) in master mode (22h.3), else 1.
+
+@4A7F
+| JTBL_833E hook for mode 3: next character of the poll/response message being sent. Returns
+| C = 1 (and sets 24h.5 "transmission complete") when the channel status (3Eh/3Fh selected by
+| 24h.6) reports end/abort, otherwise C = 0 and A = character. In sync half-duplex mode the
+| second SYN character is inserted. The message comes from descriptor B8h via
+| USER_MSG_NEXT_BYTE; the token 8Fh is replaced by the station ID (master: page 3
+| [2*4Fh+2], alternating byte via 20h.3). The character is also stored in the capture buffer.
+=4A7F status of the transmit channel
+=4A88 bit 0 = end of message, bit 5 = abort -> done
+=4A94 sync: bit 2 = SYN pair pending (?)
+=4A9A second SYN character 3Ah
+=4AA9 C = 1: nothing more to send
+=4AB0 next message byte; C -> status bit 0 (last)
+=4AC5 8Fh = insert station ID
+=4AD8 20h.3 alternates between the two ID bytes
+=4ADF capture the transmitted character
+
+@4AF1
+| Mode-3 line start (via 8366h): reads the POLL setup from page 2: 3Fh = time-out (+1, in
+| 100 ms units, 54h), 3Eh bit 7 = slave (22h.3 = 1 for master), 3Ch bit 3 = finite number of
+| cycles (index & 7 into 7DE0h gives the 24-bit count 0/9/99/999.. into 55h-57h, else
+| continuous 21h.0). Loads the messages (setup 42h), compares the message numbers of the
+| conditional actions (43h nibbles vs 42h) to set 21h.2/21h.4, initialises the descriptor
+| pointers (6Ch = last station descriptor), clears status/buffer state and continues in
+| SCC_LOAD_FROM_SHADOWS (145Dh).
+=4AF6 start with station 0
+=4AF9 time-out setting (x 100 ms)
+=4B03 bit 7: 0 = master
+=4B0D bit 3: number of cycles is limited
+=4B1C count from table 7DE0h into 55h..57h
+=4B2A load poll / response messages
+=4B32 compare conditional message numbers
+=4B50 expected-response descriptor pointer = C4h
+=4B5A 6Ch = descriptor of the last station
+=4B66 clear status and buffer state
+=4B79 program the SCC and start (per-mode hook)
+
+@4B7C
+| Loads message numbers from page 3 @R0: for the master the low nibble is the poll message
+| (descriptor B8h) and one expected-response descriptor per station is built (C4h + 6*n from
+| the nibbles at page 3 44h.., 4Bh+1 stations); for the slave the high nibble is the message
+| to send (B8h) and the low nibble the expected poll (BEh). Clears 53h (station bit set).
+=4B81 master uses the low nibble directly
+
+@4B85
+| Entry with the message number to send in A (low nibble): loads descriptor B8h, then the
+| expected-message descriptor(s) as in POLL_LOAD_MSGS.
+=4B8F master: per-station response descriptors
+=4B9B number of stations + 1
+=4BA5 descriptor for each station at C4h + 6n
+
+@4D08
+| Mode-9 (XMIT) line start (via 8378h). Copies the XMIT setup from page 2 9Eh..A8h into the
+| work registers: 48h/4Eh = pad/prefix count, 52h/57h = leading characters (masked to the
+| character width 40h), 49h/55h = number of SYN (or fill) characters, 56h = fill char,
+| 59h/4Ah = repeat count (0 = continuous, 5Ah = 1), 4Fh = end char, 58h = number of messages;
+| for async also page 2 A6h flow control (bit 2 X-ON/X-OFF -> 25h.5, bits 0/1 hold
+| conditions 21h.3/21h.2/21h.4) and the X-ON/X-OFF characters (A7h/A8h -> 63h/62h).
+| Then selects the text source from page 3 9Ch bits 0-1: 0 = character set of the selected
+| code (TBL_4DCA), 1 = keyboard (hex entry, 5Dh = 1), 2/3 = user message (descriptor B8h,
+| 25h.6). Ends in SCC_LOAD_FROM_SHADOWS (145Dh).
+=4D11 protocol 2 (BOP?): flag sequence count 4 (?)
+=4D1A page 2 9Eh..: XMIT parameters
+=4D56 sync: no flow-control settings
+=4D5C page 2 A6h: flow control options
+=4D74 X-ON / X-OFF characters
+=4D82 9Ch bits 0-1: text source
+=4D91 1: keyboard hex entry mode
+=4D9B 0: character set by code (setup byte 0Bh)
+=4DA4 2/3: user message
+=4DB9 message number from page 2 A1h high nibble
+
+@4DD6
+| Character-set source for code types 0 and 5: dispatches on setup byte 1 & 3 through the
+| word table XMIT_CHARSET_SUBTBL (EBCDIC, ASCII, EBCD, Baudot).
+
+@4DE7
+| Copies the 95-character ASCII set (4BB7h) into page 3 98h.. and sets the message length.
+| If setup byte 1 & 3 is 0, 22h.3 is set (8-bit level / alternate parity handling (?)).
+=4DEE length 5Fh = 95 characters
+=4DF8 copy loop code -> page 3 @R0
+
+@4E02
+| Copies the 95-character EBCDIC set (4CA9h) into page 3 98h...
+
+@4E0E
+| Copies the 56-character Baudot set (4C71h) into page 3 98h...
+
+@4E1A
+| Copies the 91-character EBCD set (4C16h) into page 3 98h...
+
+@4E26
+| Sets the character-set message length A (page 3 6Eh and 50h = remaining count) and the read
+| pointer to buffer start 98h (6Dh and 51h). Returns R0 = 98h, page 3 selected.
+
+@4E39
+| Mode-9 Tx-buffer-empty ISR, even channel (vector block 8240h). If transmission is held by a
+| received X-OFF (23h.3) and flow control is active (21h.4), the Tx interrupt is reset (WR0 =
+| 28h) and 22h.7 notes the pending restart. Otherwise the next character from XMIT_GET_TX_CHAR
+| is written to WR8; C = 1 (end) also only resets the Tx interrupt. Exits via
+| SCC_ISR_EXIT_EVEN.
+=4E3C 23h.3 = X-OFF received
+=4E42 WR0 = 28h: reset Tx interrupt pending
+=4E48 22h.7 = transmitter stopped, restart later
+=4E52 WR8 = next character
+
+@4E59
+| Mode-9 Rx ISR, even channel: reads the character (masked with 40h), stores it in the capture
+| buffer. Async with X-ON/X-OFF (25h.5): X-OFF (62h) sets the hold flag 23h.3, X-ON (63h)
+| clears it and, if the transmitter was stopped (22h.7), restarts it by jumping into the odd
+| channel's Tx ISR. Sync (22h.2) with message-end check (25h.4): after 3Ch occurrences of the
+| end character 3Bh the sync LED is turned off and the receiver re-enters hunt mode (WR3 bit
+| 4);
+| any other character turns the sync LED on.
+=4E5C mask to character width
+=4E60 capture received char
+=4E6A X-OFF character
+=4E71 X-ON character
+=4E7B WR0 = 38h: reset highest IUS
+=4E81 restart transmitter on the odd channel
+=4E84 sync: count message-end characters
+=4E91 WR3 even: enter hunt mode (bit 4)
+=4EA5 in sync: LED on
+
+@4EAB
+| Odd-channel twin of XMIT_ISR_TX_EVEN (vector block 8260h): X-OFF hold, else next character
+| to WR8 odd; exits via SCC_ISR_EXIT_ODD.
+=4EB4 WR0 = 28h: reset Tx interrupt pending
+=4EC4 WR8 odd = next character
+
+@4ECB
+| Odd-channel twin of XMIT_ISR_RX_EVEN; X-ON restarts the even channel's Tx ISR (4E39h),
+| hunt mode via WR3 odd (5Dh).
+=4ED2 capture received char
+=4EDC X-OFF character
+=4EE3 X-ON character
+=4EF3 restart transmitter on the even channel
+=4EF6 sync: count message-end characters
+=4F17 in sync: LED on
+
+@4F1D
+| XMIT keyboard mode loop (entered from the RUN handler 902Ch when 31h = 9 and 5Dh = 1). Sets
+| key-loop edit mode 5 and waits for a key. The key code is translated through 8ED0h: values
+| with bit 7 clear are hex digits, shifted into 60h/61h (last two digits typed); bit 7 set
+| means a function key, dispatched (bit 6 set -> index 0) through TBL_4FAE: SEND (5) sends the
+| byte, 6/7 change the run display page, RUN/STOP (2) ends, clear (3) resets the digits.
+=4F20 edit mode 5 (keyboard transmit)
+=4F26 continuation: A = key code
+=4F2D bit 7 = function key
+=4F30 shift digit into 60h/61h
+
+@4F41
+| Sends the two typed hex digits (60h/61h) as one byte (5Fh). Sync mode: only queues it (5Eh =
+| 1, sent by XMIT_GET_TX_CHAR between SYN characters). Async: if CTS of the transmit channel is
+| present (RR0 bit 5) the byte is captured, mark parity applied and written to WR8; else the
+| XMIT HOLD CTS message (0 odd / 1 even) is queued. Then clears the digits and waits again.
+=4F52 sync: queue for the Tx ISR
+=4F5D 24h.6 = transmit on odd channel
+=4F64 RR0 bit 5 = CTS
+=4F67 no CTS: status message 0 (odd ch)
+=4F75 WR8 odd = byte
+=4F82 no CTS: status message 1 (even ch)
+=4F8D WR8 even = byte
+=4F91 clear the typed digits
+
+@4F99
+| Key 6 in XMIT keyboard mode: previous run display page (XMIT_RUN_PAGE_PREV), wait again.
+
+@4F9F
+| Key 7 in XMIT keyboard mode: next run display page (XMIT_RUN_PAGE_NEXT), wait again.
+
+@4FA5
+| If parity flags 22h.0 and 22h.1 are both set (mark parity, generated by software), ORs the
+| parity bit mask 41h into A. A is the character to transmit.
+
+@4FC4
+| JTBL_833E hook for mode 9: returns the next character to transmit in A (C = 0) or C = 1 when
+| nothing is to be sent. Keyboard mode (5Dh = 1): async -> nothing (C=1); sync -> the queued
+| byte (5Eh/5Fh) or alternating SYN characters 39h/3Ah (23h.5 toggles). Message modes, in
+| order: SYN pair at block start (23h.4), leading characters 52h and 57h, fill/SYN characters
+| (49h x 56h), then the text: character-set buffer (page 3 98h.., 50h left, 51h pointer,
+| 20h.2/20h.3 toggle the 8th bit for alternating sets in level-8 mode) or the user message
+| (USER_MSG_NEXT_BYTE, descriptor B8h); end of text -> repeat count 59h, then trailer 4Fh,
+| number of messages 58h (0 -> stop: 21h.6/22h.6). Every char is captured and the mark parity
+| bit applied. Holds on X-OFF (23h.3) with 21h.3/21h.2 return C = 1.
+=4FC4 5Dh = 1: keyboard mode
+=4FCE queued keyboard byte
+=4FDA alternate SYN1 / SYN2
+=4FEB stop requested: shut the SCC down, C=1
+=4FF3 23h.4 = send a SYN pair first
+=5009 23h.0 = message complete, sending trailer
+=500C 25h.6 = user message source
+=5020 next user-message byte (C -> 21h.0 at end)
+=502D first leading character 52h
+=5039 second leading character 57h
+=5046 49h fill characters 56h
+=5051 X-OFF hold at end of block
+=5059 end of block: reload counters
+=506A user message: restart descriptor
+=5084 repeat count 59h
+=5087 all repeats done: send trailer 4Fh
+=508E char set: advance window start (6Dh)
+=50A0 wrapped: toggle 8th-bit alternation
+=50BE trailer phase: fill characters again
+=50D1 58h = number of messages left
+=50DA last message sent: stop the test
+=50EE next character from the char-set buffer
+=5106 level 8: set bit 7 on alternate passes
+=510D mask, capture on the transmit channel
+=511C apply mark parity
+=511F C = 0: A = character
+
+@5121
+| INT0 handler for all SCC interrupts. Saves PSW, A, DPTR, B, P1, switches to register bank 3
+| (PSW = 18h), reads the SCC interrupt vector at FE03h (WR9 status-high: bits 4-6 = source),
+| RL A gives 00h..E0h = 32-byte block per source, OR (32h) = 3 * mode selects the LJMP within
+| the block of SCC_VECTOR_TABLE (8240h). Blocks: 8240h Tx B(even), 8260h Tx A(odd), 8280h
+| Rx B, 82A0h Rx A, 82C0h Ext/Status B, 82E0h Ext/Status A, 8300h Special Rx B, 8320h Special
+| Rx A. Handlers exit via SCC_ISR_EXIT_EVEN/ODD (WR0 = 38h, restore, RETI).
+=512D register bank 3 for the ISR
+=5130 SCC vector (status in bits 4-6)
+=5134 x2: 32 bytes per interrupt source
+=5135 + 3 * mode: LJMP within the block
+
+@513B
+| Ext/Status ISR for the even channel (modes 1,2,3,7,9). Reads RR0 even.
+| - Receive side (24h.6 = 1, even channel receives): break/abort (RR0 bit 7, BOP 23h.6): clear
+|   the break IE, in BERT count a frame error and fill the buffer (5E53h). DCD (bit 3) on:
+|   clear RECV HOLD CD (3), enable the receiver, start timer 1 in BERT. DCD off: queue message
+|   3, in BERT stop timer 1 unless still in the block; in POLL flag "carrier lost" (3Fh.0),
+|   receiver off (WR3 bit 0), sync LED off.
+| - Half-duplex transmit side (24h.2 / 22h.5): DCD changes on the even channel gate the odd
+|   transmitter (clear message 2, raise RTS odd, wait CTS odd, send first char; CTS missing ->
+|   message 0).
+| - Transmit side (24h.6 = 0): CTS (bit 5) on -> clear XMIT HOLD CTS (1), enable Tx (RTS+TxEn)
+|   and send the first character (async) or the first block char (sync/BOP, WR0 C0h = reset
+|   Tx underrun/EOM). CTS off -> queue message 1, disable Tx interrupts (WR1 bit 1), wait until
+|   all sent (RR0 bit 2 / RR1 bit 0, with timeout), drop TxEn, re-enable the Tx IE.
+| Exits through SCC_RESET_EXT_INT_EVEN and SCC_ISR_EXIT_EVEN (538Eh).
+=513B 24h.6: even channel is the receiver
+=5141 RR0 even
+=5145 half-duplex: DCD gates the transmitter
+=514E BOP: break/abort detected?
+=5154 WR15 even: disable break/abort IE
+=5160 BERT: count frame error, end block
+=5169 RR0 bit 3 = DCD
+=516C DCD on: clear RECV HOLD CD message
+=5174 enable the receiver
+=517F BERT: start timer 1 (seconds)
+=5184 DCD off: queue RECV HOLD CD (3)
+=51A4 23h.7 / 6Ah.3: keep timer running (?)
+=51B3 stop timer 1 (no carrier)
+=51B8 ECHO: buffered sync -> flag 20h.2
+=51C9 POLL: carrier lost -> 3Fh.0
+=51DB receiver off (WR3 even bit 0)
+=51F0 half duplex: DCD on the receive side
+=520E DCD dropped: odd transmitter may send
+=5219 raise RTS odd (WR5 bit 1)
+=5226 RR0 odd bit 5 = CTS
+=522D no CTS: XMIT HOLD CTS (0)
+=5237 3Eh.2 = sync/block mode
+=523C async: TxEn, first character
+=5245 sync: TxEn, first block char via put-char
+=5253 WR0 odd C0h: reset Tx underrun/EOM latch
+=5259 enable CTS interrupt odd
+=526A transmit side: RR0 even into B
+=5272 XMIT: invert CTS sense if A8h = FFh (?)
+=5280 RR0 bit 5 = CTS
+=5283 CTS on: clear XMIT HOLD CTS (1)
+=529A half duplex -> 533Ch
+=52A0 3Fh.2 = sync/block mode
+=52A8 async: RTS+TxEn, first character
+=52B4 sync: first block character
+=52C8 WR0 C0h: reset Tx underrun/EOM latch
+=52D1 CTS dropped
+=52EA queue XMIT HOLD CTS (1)
+=52F2 WR1 even: disable Tx interrupt (bit 1)
+=5300 wait all sent (RR0 bit 2), max 65535 loops
+=5314 async: wait RR1 bit 0 (all sent)
+=531B drop TxEn (WR5 bit 3)
+=5325 re-enable Tx interrupt
+=5336 half duplex: WR15 odd = 0
+=533C half duplex: RR0 odd, DCD bit 3
+=5346 carrier present: XMIT HOLD CD (4), wait
+=5353 no carrier: drop DTR odd (WR5 bit 7) (?)
+=5360 start the even transmitter
+=538E reset ext/status int, exit
+
+@5394
+| Special-receive-condition ISR, even channel (modes 1 and 9). Reads RR1 even:
+| bit 5 overrun -> stop the test with an error (SCC_STOP_AND_RESET, 22h.6, 20h.1);
+| bit 7 end of frame (BOP): in BERT mark the block end (3Fh.0) and on a CRC error (bit 6)
+| count a block error (page 3 84h-86h, 20h.2); async framing error (bit 6) -> frame error
+| counter; parity error (bit 4) -> parity counter 61h-63h, 20h.2 (and 24h.1 when in sync).
+| Then error reset (WR0 30h) and the character is processed by jumping through the Rx block
+| 8280h + 32h (the mode's even Rx handler).
+=5399 RR1 bit 5 = Rx overrun
+=539C RR1 bit 7 = end of frame (SDLC)
+=539F error counting only in BERT
+=53A5 bit 6 = framing error (async)
+=53A8 bit 4 = parity error
+=53B2 parity error count 61h-63h
+=53C1 framing error (not in sync mode)
+=53CE end of frame: 3Fh.0 = block ended
+=53DA bit 6 = CRC error
+=53E2 block error counter page 3 84h-86h
+=53F6 WR0 = 30h error reset, then Rx handler
+=53FF overrun: stop with error
+
+@5409
+| Ext/Status ISR for the odd channel: mirror image of SCC_EXT_STATUS_ISR_EVEN with the
+| channel roles swapped (transmit side when 24h.6 = 1: CTS odd -> message 0; receive side when
+| 24h.6 = 0: DCD odd -> message 5, BOP break -> 5922h). Exits via SCC_RESET_EXT_INT_ODD and
+| SCC_ISR_EXIT_ODD (55D2h).
+=5409 24h.6: odd channel is the transmitter
+=540F RR0 odd bit 5 = CTS
+=5416 CTS on: clear XMIT HOLD CTS (0)
+=5420 3Eh.2 = sync/block mode
+=5443 CTS dropped (BERT special cases)
+=5462 queue XMIT HOLD CTS (0)
+=546A WR1 odd: disable Tx interrupt
+=5478 wait all sent (RR0 bit 2) with timeout
+=548C async: wait RR1 bit 0
+=5493 drop TxEn odd
+=549D re-enable Tx interrupt
+=54AA receive side: half-duplex DCD handling
+=54B7 RR0 bit 3 = DCD
+=54C2 DCD on: clear RECV HOLD CD (5)
+=54CA enable receiver odd
+=54D5 no carrier: drop DTR odd (?)
+=54E2 clear XMIT HOLD CD (4), start even Tx
+=5526 BOP: break/abort?
+=5530 WR15 odd: disable break/abort IE
+=553C BERT: frame error, end of block
+=5545 RR0 odd bit 3 = DCD
+=5563 DCD off: queue RECV HOLD CD (5)
+=559F stop timer 1
+=55A4 ECHO
+=55B4 POLL: carrier lost -> 3Eh.0
+=55C6 receiver off (WR3 odd)
+=55D2 reset ext/status int, exit
+
+@55DD
+| Special-receive-condition ISR for the odd channel: same as SCC_SPECIAL_RX_ISR_EVEN using RR1
+| odd and status byte 3Eh; continues through the odd Rx block 82A0h + 32h.
+=55E2 RR1 bit 5 = Rx overrun
+=55E5 RR1 bit 7 = end of frame
+=55EE bit 6 = framing error
+=55F1 bit 4 = parity error
+=5617 end of frame: 3Eh.0 = block ended
+=5623 CRC error: block error counter 84h
+=563F WR0 odd = 30h, then the mode's Rx handler
+=5648 overrun: stop with error
+
+@5652
+| Sets the error flag 20h.2 and increments the 24-bit counter at page 3 87h-89h (framing
+| errors,
+| also counted for break/abort conditions). Leaves page 3 selected.
+
+@566C
+| Common ISR exit for the even channel and the "ignore" handler for unused modes/sources:
+| WR0 even = 38h (reset highest IUS), restores P1, B, DPTR, A, PSW and RETI.
+
+@567F
+| Common ISR exit for the odd channel: WR0 odd = 38h (reset highest IUS), restore, RETI.
+
+@5692
+| BERT (mode 1) Rx ISR, odd channel (vector 82A3h). Sets 24h.3 (data received) and branches by
+| protocol: BOP (23h.6) -> 594Fh (frame data with abort/end handling in 3Eh); async without
+| blocks -> 59C6h; block mode (20h.4) -> 57F3h (SCC_ODD_RX_GET_CHAR checks BCC/CRC, counts
+| block errors 84h and parity errors 61h-63h); sync pattern mode (22h.2, 23h.0) -> 56B2h.
+| Pattern sync search: received bytes are shifted bit by bit against the previous byte (3Ah,
+| 53h) until the sync byte 96h is found; the bit offset is kept in page 3 97h and every later
+| byte is re-aligned by it. 8 bytes without the expected pattern (54h) count a SYNC LOST
+| (page 3 8Dh, LEDs: 2Dh.3 off, 2Dh.4 on, optional trap). All-ones (FFh) marks idle line
+| (23h.3).
+| Async: sync on 16h (SYN), X-ON/X-OFF (13h/11h) when 27h = FFh, message-end counting
+| (3Bh/3Ch).
+| Received characters go into the page 0 buffer (48h write index, 4Ah count; overflow stops
+| the test) and wake the BERT compare task (2Eh.1). Block/timer bookkeeping at 5AACh-5BC0h
+| (4Dh/4Eh char counters, 55h-57h block count, end of test -> receiver off / WR1).
+| Exits via 5AC3h (WR0 odd = 38h, RETI).
+=5692 24h.3 = something received
+=5694 BOP frames
+=569A 22h.2 = sync protocol
+=56A6 23h.0 = bit-pattern (PRBS) test
+=56B2 RR8 odd: received pattern byte
+=56BC FFh: idle line (all ones)
+=56DD 7-bit (46h=1): carry idle bit through
+=56EE 25h.5 = already synchronised
+=56F9 3Ah = previous byte, 53h = current byte
+=5701 21h.2 = pattern sync found
+=5704 re-align by the stored bit offset 97h
+=5719 6Ah.3 = sync lost, waiting for FFh run
+=5730 check 8 bits for pattern mismatch
+=5740 sync lost: count it (page 3 8Dh)
+=5747 LEDs: sync off, error on
+=575D trap on sync loss if armed
+=577B search the sync byte 96h at 8 bit offsets
+=577E found: start timer 1, sync LED on
+=5799 async: parity check (22h.0/1, 41h)
+=57AD parity error count 61h-63h
+=57C1 capture received character
+=57D2 SYN characters are not stored
+=57E1 25h.4 = message-end check
+=57F3 block mode: read char, BCC/CRC check
+=5802 block (BCC/CRC) error count 84h
+=5822 R7 bit 4 = parity error
+=583A B = previous block state (3Eh)
+=58F5 end of message: pad buffer to 10 chars
+=590D receiver off, wake compare task
+=5922 break in BOP: 10 x FFh into buffer
+=594F BOP: frame byte, abort/end in 3Eh
+=596B first byte: enable abort IE (WR15 bit 7)
+=59C6 async character
+=5A28 16h = SYN: block start in async
+=5A37 no SYN: count down to sync lost
+=5A69 27h = FFh: X-ON/X-OFF active
+=5A6F 13h = X-OFF
+=5A77 11h = X-ON: restart transmitter
+=5A92 store char in page 0 buffer (48h/4Ah)
+=5A9E buffer overflow: stop with error
+=5AAA wake BERT compare task (2Eh.1)
+=5AAC per-character block counters 4Dh/4Eh
+=5AC3 WR0 odd = 38h, restore, RETI
+=5AD9 end of block handling
+=5B1B end of test: receiver off, flag 6Ah.1
+=5B2A count blocks 55h-57h
+=5B5F last block: stop the receiver
+=5BB0 WR1 odd: disable Rx interrupts
+
+@5BC3
+| BERT (mode 1) Rx ISR, even channel (vector 8283h): exact mirror of BERT_ISR_RX_ODD using the
+| even SCC registers, status byte 3Fh and SCC_EVEN_RX_GET_CHAR; exits via 5FF4h (WR0 even 38h).
+=5BC3 24h.3 = something received
+=5BE3 RR8 even: received pattern byte
+=5C1F already synchronised
+=5C35 re-align by the stored bit offset 97h
+=5C61 check 8 bits for pattern mismatch
+=5C73 sync lost: count it (page 3 8Dh)
+=5C78 LEDs: sync off, error on
+=5CAC search the sync byte 96h
+=5CCA async: parity check
+=5CF2 capture received character
+=5D24 block mode: read char, BCC/CRC check
+=5D38 block error count 84h
+=5E26 end of message: pad buffer
+=5E53 break in BOP: 10 x FFh into buffer
+=5E80 BOP: frame byte, abort/end in 3Fh
+=5EF7 async character
+=5F59 16h = SYN: block start
+=5F9A X-ON/X-OFF
+=5FB9 X-ON: restart odd transmitter (2217h)
+=5FC3 store char in page 0 buffer
+=5FDB wake BERT compare task (2Eh.1)
+=5FF4 WR0 even = 38h, restore, RETI
+=600A end of block handling
+=604C end of test: receiver off
+=605B count blocks 55h-57h
+=6090 last block: stop the receiver
+=60E1 WR1 even: disable Rx interrupts
+
+@60F4
+| Computes an SCC baud-rate-generator time constant TC = 1843200 / speed - 2 by repeated
+| subtraction (R3:R4:R5 = dividend, R1:R2 = speed, quotient counted in R6:R7 starting at
+| FFFEh = -2). Used for x1 clock mode (sync). DPTR is used to preserve R1:R2.
+| In: R1:R2 (setup page pointer), R3:R4 = speed.  Out: R6:R7 = TC, R1:R2 restored.
+=60FC dividend 1C2000h = 1843200 (3.6864 MHz / 2)
+
+@6105
+| As SCC_CALC_TC_X1 with dividend 01C200h = 115200 (x16 clock mode, async).
+
+@6116
+| As SCC_CALC_TC_X1 with dividend 00E100h = 57600 (x32 clock mode).
+=6124 quotient starts at -2
+=6128 subtract speed from dividend (24 bit)
+=6133 borrow -> done
+=6135 quotient + 1
+
+@6141
+| Selects page 2 and returns the 16-bit speed stored at setup offset R2+5/R2+6 in R3:R4;
+| R1 is left pointing to the second byte.
+
+@614E
+| Returns the next word of the setup record: R3:R4 = page 2 [R1+1], [R1+2] (receive speed
+| following the transmit speed); R1 advanced by 2.
+
+@6158
+| Sets the sync character shadows (WR6/WR7) of both channels from R4:R5. In BOP (23h.6) or
+| mode 0 both channels get R4:R5 directly. Otherwise the channel that receives (setup byte at
+| page 2 @R2, bit 4) gets R4:R5 and the other channel gets an idle/fill pattern: 7Fh (ECHO
+| with byte 0Eh bit 0 clear), 55h (code level 0 with byte 0Bh bit 1 set) or FFh, plus FFh.
+=6161 BOP / monitor: same sync for both
+=6173 bit 4 of the setup byte selects the channel
+=617C even WR6/WR7 = R4:R5
+=6192 7Fh idle for ECHO
+=61A9 55h alternating pattern (?)
+=61AD FFh
+=61BA odd WR6/WR7 = R4:R5, even gets the fill
+
+@61F8
+| Stores A as WR11 (clock source selection) and R3 as WR14 (BRG/DPLL control) in the page 3
+| shadows of both channels (55h/62h and 58h/65h).
+
+@6209
+| Stores the time constant R7 (low) / R6 (high) into the odd channel's WR12/WR13 shadow
+| (page 3 63h/64h).
+
+@620D
+| Stores the time constant R7/R6 into the even channel's WR12/WR13 shadow (page 3 56h/57h).
+=620F shared tail with SCC_SHADOW_SET_TC_ODD
+
+@6218
+| Writes A, A+1, A+2, ... to XRAM @R0 for R2 bytes. Not referenced by any caller (dead code or
+| reached through an unresolved table (?)).
+
+@621E
+| Ends a transmission / test on the SCC with external interrupt 0 disabled. In BOP mode
+| (23h.6) without half duplex: on the transmit channel (24h.6 selects odd) WR10 gets
+| "abort/flag on underrun" (bit 2) with mark/flag idle (bit 3) cleared, WR1 = 0 (all channel
+| interrupts off), WR5 = 68h (Tx 8 bits + TxEn, RTS/DTR off), WR0 = 10h (reset ext/status)
+| and 28h (reset Tx int pending), then WR9 = 40h (odd) or 80h (even) = channel reset.
+| Half duplex BOP: WR10 on both channels, then waits (39h+2)*4 DELAY periods so the closing
+| flag can leave. Otherwise (and after the wait) WR9 = 80h then 40h resets both channels.
+| Finally sync LED off, pending INT0 cleared, EX0 enabled again. Note: WR9 80h = "channel
+| reset A" is used for the even channel and 40h = "reset B" for the odd one, which contradicts
+| the vector-table mapping (even = B) (?).
+=6221 no SCC interrupts during shutdown
+=6223 23h.6 = BOP protocol
+=6226 24h.2 = half duplex
+=622C odd: WR10 abort on underrun, no flag idle
+=6237 WR1 odd = 0: interrupts off
+=623D WR5 = 68h: Tx 8 bits, TxEn, RTS/DTR off
+=6243 WR0 = 10h reset ext/status, 28h reset Tx IP
+=624C WR9 = 40h: channel reset (B per datasheet)
+=6255 even: same sequence
+=6275 WR9 = 80h: channel reset (A per datasheet)
+=627E half duplex: abort on underrun both chans
+=628E wait (39h+2)*4 ms for the closing flag
+=629C reset both channels (80h, 40h)
+=62A5 sync LED off
+=62A8 drop pending INT0, enable it again
+
+@62AF
+| Copies R2 shadow bytes from XRAM @R0 to consecutive SCC registers @DPTR, stepping DPTR by 2
+| (next register of the same channel). Used by SCC_LOAD_FROM_SHADOWS.
+
+@62B7
+| Enables the even receiver: WR3 even (shadow 50h) |= Rx enable (bit 0) and clears the even
+| channel status byte 3Fh. Page 3 must be selected.
+
+@62C5
+| Even transmitter on: WR5 even (shadow 51h) |= RTS (bit 1) and Tx enable (bit 3).
+
+@62D2
+| Enables the odd receiver (WR3 odd shadow 5Dh bit 0), clears status 3Eh. If no DTR delay is
+| configured (page 3 67h/68h both 0) DTR is raised at once (WR5 odd bit 7), otherwise task
+| flag 2Eh.2 is set so the DTR task raises it later (?).
+=62DF 67h/68h = delay before DTR (?)
+=62E8 WR5 odd bit 7 = DTR
+=62F2 wake task 2 (2Eh.2)
+
+@62F5
+| Odd transmitter on: WR5 odd (shadow 5Eh) |= Tx enable (bit 3).
+
+@6300
+| Even receiver off: clears status message 3 (RECV HOLD CD), WR3 even bit 0 = 0, WR15 even = 0
+| (no ext/status interrupts).
+
+@631B
+| Odd receiver off: clears status message 5, WR3 odd bit 0 = 0.
+
+@632E
+| Starts reception on the even channel. If DCD (RR0 bit 3) is on, the receiver is enabled and
+| the DCD interrupt (WR15 bit 3) is armed. Otherwise interrupts are briefly masked (WR9 = 0),
+| the DCD IE is armed and DCD re-checked; if still off, status message 3 (RECV HOLD CD) is
+| queued and SCC_EXT_STATUS_ISR_EVEN enables the receiver when DCD appears. If DCD came on
+| meanwhile, RR3 (read via the odd address - RR3 exists only in channel A) bit 0 = "ch B
+| ext/status IP" tells whether the ISR will handle it; if not, the receiver is enabled here.
+| Interrupts back on with WR9 = 19h. (RR3 bit 0 = ch B confirms even = channel B.)
+=6332 DCD present -> enable now
+=6335 WR9 = 0 while arming the DCD interrupt
+=633F DCD came on meanwhile
+=6342 RR3 (ch A only): bit 0 = ch B ext IP pending
+=634D still no DCD: RECV HOLD CD (3)
+=6356 enable receiver + DCD IE
+
+@635D
+| Odd-channel version of SCC_RX_START_EVEN (RECV HOLD CD message 5, receiver odd); the race
+| check uses RR3 bit 3 = ch A ext/status IP (odd = channel A).
+=6361 DCD present -> enable now
+=637C still no DCD: message 5
+=6371 RR3 bit 3 = ch A ext/status IP pending
+=6385 enable receiver + DCD IE
+
+@638C
+| Even transmitter off: WR5 even (shadow 51h) clear Tx enable (bit 3) and RTS (bit 1).
+
+@639C
+| Odd transmitter off: WR5 odd (shadow 5Eh) clear Tx enable and RTS.
+
+@63AC
+| Starts transmission on the odd channel. Half duplex (24h.2, not 23h.7): waits for the even
+| (receive) channel's DCD to drop first; if DCD is still on, the DCD IE is armed and status
+| message 2 (XMIT HOLD CD) is queued (the Ext/Status ISR continues later). Then RTS odd is
+| raised (WR5 bit 1); if CTS (RR0 odd bit 5) is present TxEn is set and the first character
+| sent (TX_SEND_FIRST_CHAR) with the CTS IE armed; otherwise the CTS IE is armed and message 0
+| (XMIT HOLD CTS) queued. 22h.5 = waiting-for-turnaround flag cleared.
+=63AC 24h.2 = half duplex
+=63B2 even DCD off -> may transmit
+=63BE carrier on: wait for it to drop
+=63D8 XMIT HOLD CD (2)
+=63E1 raise RTS odd
+=63ED RR0 odd bit 5 = CTS
+=63F4 no CTS: arm CTS IE, recheck
+=640C still no CTS: XMIT HOLD CTS (0)
+=6415 CTS: TxEn, first char, CTS IE
+
+@641F
+| Primes the transmitter of the channel selected by 24h.6. Marks the channel status
+| (3Eh/3Fh bit 2 = transmitting). Async: gets the first character from TX_GET_NEXT_CHAR (C=1
+| -> nothing to send); characters 01h/02h (SOH/STX) set status bits 7 and 1 (block start).
+| Char sync (22h.2): WR0 = 80h (reset Tx CRC generator), the first SYN character 39h is sent
+| (BERT: adjust counters, capture), 23h.5 notes that SYN2 follows. Mark parity is applied
+| (22h.0/22h.1). BOP (23h.6): with interrupts off, Tx IE disabled (WR1 bit 0), WR0 80h (reset
+| Tx CRC), 30h (error reset), 28h (reset Tx IP), writes the first byte, WR10 |= 84h (CRC preset
+| to ones + abort/flag on underrun), WR0 C0h (reset Tx underrun/EOM latch), WR1 restored.
+=641F status bit 2 = transmitting
+=642B BOP
+=642E char sync
+=6431 async: first char (C=1 none)
+=643D SOH/STX: block start flags (82h)
+=6455 mark parity
+=645F WR8 = character
+=646A sync: WR0 80h = reset Tx CRC generator
+=6488 R6 = SYN1 for the capture buffer
+=6495 23h.5: SYN2 follows
+=649B BOP: get first byte
+=64AD WR1 odd: Tx int off during setup
+=64B1 WR0: reset Tx CRC, error reset, reset Tx IP
+=64BE first byte
+=64C2 WR10 |= 84h: CRC preset 1s, abort on underrun
+=64CB WR0 C0h: reset Tx underrun/EOM latch
+=64D9 even channel: same sequence
+
+@650B
+| Starts transmission on the even channel: CTS is RR0 even bit 5 (in XMIT mode inverted when
+| page 2 A8h = FFh (?)); without CTS status message 1 (XMIT HOLD CTS) is queued and the CTS
+| IE armed. Half duplex: waits for the odd channel's DCD to drop (message 4, XMIT HOLD CD),
+| else drops DTR odd (WR5 bit 7). Then RTS even, one DELAY, TxEn and TX_SEND_FIRST_CHAR.
+| Always ends by arming the even CTS IE (SCC_CTS_IE_ON_EVEN).
+=6511 XMIT mode: optional CTS inversion
+=6524 no CTS: XMIT HOLD CTS (1)
+=6530 half duplex: check carrier of odd channel
+=653F carrier on: arm DCD IE and recheck
+=655E XMIT HOLD CD (4)
+=6570 drop DTR odd (WR5 bit 7)
+=657A raise RTS even, wait 1 ms
+=6589 TxEn, first character
+=658F arm CTS interrupt (even)
+
+@6593
+| Gets the next character to transmit for the current mode by jumping through JTBL_833E
+| indexed by 32h (= 3 * mode): BERT_TX_NEXT_CHAR, ECHO_GET_TX_CHAR, POLL_GET_TX_CHAR,
+| XMIT_GET_TX_CHAR, RET for other modes. Selects page 2 first. Out: A = char, C = 1 if none.
+
+@659C
+| Arms the DCD interrupt of the even channel: WR15 even (shadow 59h) |= 08h.
+
+@65AA
+| Arms the CTS interrupt of the odd channel: WR15 odd (shadow 66h) |= 20h.
+
+@65B8
+| Arms the CTS interrupt of the even channel: WR15 even (shadow 59h) |= 20h.
+
+@65C6
+| Arms the DCD interrupt of the odd channel: WR15 odd (shadow 66h) |= 08h.
+
+@65D4
+| WR9 = 19h: master interrupt enable (bit 3), status high (bit 4), vector includes status
+| (VIS, bit 0). A is preserved.
+
+@65DF
+| WR9 = 00h: master interrupt disable (no reset bits). A is preserved.
+
+@65E9
+| WR0 even = 10h: reset external/status interrupts (re-latch RR0).
+
+@65F0
+| WR0 odd = 10h: reset external/status interrupts.
+
+@65F7
+| WR0 even = 30h: error reset (clear special receive condition).
+
+@65FE
+| WR0 odd = 30h: error reset.
+
+@6605
+| Sets output latch bit 3 (shadow 2Dh.3) and writes the latch FB00h: sync/data indicator LED
+| on (?). The BERT receiver clears it and sets bit 4 on sync loss.
+
+@660E
+| Clears output latch bit 3 (2Dh.3) and writes FB00h: sync/data indicator off (?).
+
+@6617
+| ECHO (mode 2) task loop. Unless sync/half-duplex/buffered, waits one character time
+| (ECHO_TURNAROUND_DELAY). In half duplex clears the RECV HOLD CD message of the receiving
+| channel. Starts the transmitter (SCC_TX_START_ODD/EVEN, 24h.5 = sending), sleeps 2 ms at a
+| time until the echo buffer is sent (24h.5 cleared by the Tx ISR), waits for "all sent" in
+| async, then drops TxEn (full duplex) or waits the turnaround (15 ms / 39h ms) and drops RTS
+| (half duplex). Disables ext/status interrupts, resets them, clears XMIT HOLD CTS, rewrites
+| WR4/WR6 and in half duplex toggles 21h.2 / ends the task. Then waits (2 ms steps) until new
+| characters are in the echo buffer (4Ah, or 50h when buffered) and loops.
+=6620 immediate async: one char time delay
+=6623 half duplex: clear RECV HOLD CD
+=6635 24h.5 = transmitting, start Tx
+=6642 wait until the buffer has been sent
+=6654 async: wait for "all sent" (RR1.0)
+=666F transmitter off
+=668D half duplex: turnaround delay, drop RTS
+=66A5 WR15 = 0, WR0 = 10h reset ext/status
+=66C1 clear XMIT HOLD CTS
+=66CB rewrite WR4 and WR6
+=66E9 half duplex: clear XMIT HOLD CD, toggle
+=6700 wait for new data in the echo buffer
+
+@671B
+| Delay of roughly one character time before echoing, chosen from the speed byte of the
+| setup record (byte 5+2): high speed (< 0Dh in the high byte...) -> about 10 ms, medium -> 100
+| ms (?), else 4*256+36 DELAY periods (~1.3 s (?)). Each DELAY is about 0.86 ms.
+=6727 R6:R7 = number of DELAY calls
+=6745 outer loop: R6-1 times 256 delays
+=6752 then R7 delays
+
+@6758
+| JTBL_833E hook for mode 2: next character from the echo buffer (page 0, read index 49h).
+| Count 4Ah (immediate) or 50h (buffered, 22h.3) zero -> 24h.5 cleared (sending done), C = 1.
+| Otherwise both counts are decremented, the byte is read and (except for buffered sync
+| frames) stored in the capture buffer of the transmit channel. Out: A = char, C = 0, page 3.
+=675F buffer empty: transmission finished
+=6768 page 0 = echo buffer
+=6774 sync + immediate: no capture
+
+@678C
+| Mode-2 line start (via 8363h): page 2 setup byte 0Fh -> 53h (message end character (?)),
+| byte 0Eh bit 0 -> 22h.3 (BUF'D). In non-BOP modes clears WR5 bit 0 (Tx CRC enable) of the
+| transmit channel's shadow. Clears buffer indexes 48h/49h/4Ah and status, sets 22h.5 and
+| continues in SCC_LOAD_FROM_SHADOWS (145Dh).
+=6795 bit 0 = buffered echo
+=67A7 WR5 shadow: Tx CRC off
+=67AB clear buffer indexes and status
+
+@67BD
+| ECHO Tx-buffer-empty ISR, even channel (vector 8246h). If characters remain in the echo
+| buffer it sends the next one through SCC_EVEN_TX_PUT_CHAR (handles BCC/CRC/sync). If empty,
+| SCC_EVEN_TX_END_OF_BLOCK sends the trailer; when the block is complete 24h.5 is cleared,
+| status 3Fh reset, and in half duplex the odd receiver is restarted (WR15 odd = 0,
+| SCC_RX_START_ODD).
+=67C7 buffer not empty -> next character
+=67C9 trailer / end of block (C=1 complete)
+=67CE transmission complete
+=67DC BOP: capture end-of-frame marker CEh
+=67E7 half duplex: turn the line around
+=67F6 send next buffered character
+
+@67FF
+| ECHO Rx ISR, even channel (vector 8286h): SCC_EVEN_RX_GET_CHAR reads the character (with
+| block/CRC checks). 4Ah = FFh (buffer full) stops reception in sync mode. In async a FAh
+| marker wakes task 3 (2Eh.3) (?). In sync mode the sync LED is turned on and, for buffered
+| char-sync echo, the SYN characters 39h/3Ah are inserted before the data. The byte is stored
+| in the page 0 echo buffer (48h write index, 4Ah count).
+=6805 buffer full

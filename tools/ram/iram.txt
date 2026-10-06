@@ -1,0 +1,260 @@
+# Internal RAM (8031, 128 bytes 00h-7Fh) of the Datatest-II Plus firmware V18.e
+# Sources: disassembly/ram_xref.txt ("## Internal RAM", "## Bit flags"), tools/comments/*.txt,
+# tools/names.txt, disassembly/*.asm. Overall map:
+#   00-07 bank 0 | 08-0F bank 1 | 10-17 bank 2 | 18-1F bank 3 | 20-2F bit flags / bytes
+#   30-63 variables (34h-63h mode-overlaid) | 64-7F stack (SP = 63h)
+# Many locations in 37h-63h and many flag bits have a different meaning in each operating mode
+# (31h: 0 MON, 1 BERT, 2 ECHO, 3 POLL, 6 INPUT, 8 OUTPUT, 9 XMIT). Descriptions list the uses
+# per mode as "MON: ... / BERT: ... / ...".
+
+AREA  IRAM_BANKS  Register banks 00h-1Fh
+| Bank 0 (00h-07h, PSW = 00h): COLD_START/MAIN_INIT code and the low-priority interrupt handlers
+| ISR_TIMER0_1MS (875Eh), ISR_INT1_KEYBOARD (8873h) and ISR_TIMER1_50MS (B2BAh); each of them
+| pushes PSW and sets PSW = 00h, so bank 0 is their scratch bank (T1 ISR keeps A in R7).
+| Bank 1 (08h-0Fh, PSW = 08h): cooperative tasks 0-7 (TASK_TICK, TASK_BERT_RX_COMPARE,
+| TASK_DTR_DELAY, ECHO task, TASK_BEEPER); selected by SCHEDULER at 86F7h (B = 08h).
+| Bank 2 (10h-17h, PSW = 10h): tasks 8-15, above all KBD_KEY_TASK (task 8), so all menu,
+| setup-field and editor code runs in bank 2, also TASK_RUN_UPDATE, POLL_TASK, TASK_LCD_REFRESH,
+| BERT_HDX_TASK; selected by SCHEDULER at 86D4h (B = 10h).
+| Bank 3 (18h-1Fh, PSW = 18h): ISR_INT0_SCC (5121h) and every SCC handler reached through
+| SCC_VECTOR_TABLE. INT0 is the only high-priority interrupt (PX0 = 1), so it needs its own
+| bank to interrupt the bank-0 ISRs safely. No code accesses 18h-1Fh by direct address.
+| Direct-address accesses to bank registers (listed below) are just the 8051 way of doing
+| PUSH Rn / POP Rn / CJNE A,Rn / ORL Rn,#imm / MOV Rn,Rm, which have no register form:
+| e.g. "PUSH 11h" in bank-2 code = PUSH R1. The only exception is a probable bug at B930h.
+| The DIAG RAM test (C607h) moves SP to 08h while it tests the upper RAM.
+IRAM  00  BANK0_REGS  8  ; register bank 0 R0-R7: init code and ISRs T0 (1 ms), INT1 (keypad), T1 (50 ms)
+IRAM  02  B0_R2  1  ; bank-0 R2: COLD_START self-test "CJNE A,02h" = CJNE A,R2 (version tag compare 00D1h/00DCh)
+IRAM  08  BANK1_REGS  8  ; register bank 1 R0-R7: tasks 0-7 (SCHEDULER sets PSW = 08h)
+IRAM  09  B1_R1  1  ; bank-1 R1 in TASK_BERT_RX_COMPARE/BERT_RX_USER_PATTERN: "ORL 09h,#F8h" keeps R1 inside the error-history ring page 3 F8h-FFh
+IRAM  0F  B1_R7  1  ; bank-1 R7 in TASK_BERT_RX_COMPARE: "ANL A,0Fh" at B930h = ANL A,R7 - almost certainly a bug for ANL A,#0Fh (nibble bit count of the second byte is masked with R7 instead of 0Fh) (?)
+IRAM  10  BANK2_REGS  8  ; register bank 2 R0-R7: tasks 8-15, key task 8 and all menu/editor code (PSW = 10h)
+IRAM  10  B2_R0  1  ; bank-2 R0 (pointer): PUSH/POP and CJNE A,R0 in user-message editor, SPEED_VALIDATE "MOV 10h,DPL"
+IRAM  11  B2_R1  1  ; bank-2 R1: preserved with PUSH/POP 11h by buffer/HEX/message helpers; exit code read by SETUP_SYNC_BCC; MOV R1,R3 (11h<-13h) in printing/HEX code
+IRAM  12  B2_R2  1  ; bank-2 R2: CJNE A,R2 / MOV Rn,R2 in user editor, POLL_SETUP_VALIDATE, CAP_VIEW_SCROLL
+IRAM  13  B2_R3  1  ; bank-2 R3: low byte of a 16-bit end/limit pointer R3:R4 compared by CJNE (buffers, capture view, HEX address) (?)
+IRAM  14  B2_R4  1  ; bank-2 R4: high byte of the R3:R4 end/limit pointer (CJNE A,14h) (?)
+IRAM  15  B2_R5  1  ; bank-2 R5: CJNE/PUSH/POP in user editor and CAP_INIT/CAP_VIEW_SCROLL
+IRAM  16  B2_R6  1  ; bank-2 R6: CJNE A,R6 in POLL_SETUP_VALIDATE and USER_DEFINE_SELECTED
+IRAM  17  B2_R7  1  ; bank-2 R7: loop counter (DJNZ 17h in PRINT_CAPTURE_BUFFER), last choice index in FIELD_CHOICE_HEXDIGIT
+IRAM  18  BANK3_REGS  8  ; register bank 3 R0-R7: INT0 SCC interrupt handlers (PSW = 18h); no direct-address access
+
+AREA  BITS_20  Bit flags 20h: power-on, error, block, code level
+| 20h-25h are run-time line/protocol flags. SETUP_APPLY_LINE_CONFIG (0E04h) clears 20h-25h
+| (MOV 2xh,#00h) and rebuilds them from the setup record of the current menu before every run.
+| WARM_INIT_RAM clears 21h-63h; CAP_FREEZE_VIEW saves 20h-2Ch (with 34h-63h) to page 3 98h..
+| and RESUME_SAVED_IRAM restores them (then clears 21h.5 and 21h.7).
+IRAM  20  FLAGS_20  1  ; bit byte, cleared as a whole by SETUP_APPLY_LINE_CONFIG
+BIT   20.0  F_POWERON  ; set by COLD_START, cleared by MAIN_INIT (853Fh); ISR_INT1_KEYBOARD blocks keys while set and, on key-release code 10h, waits until it is set (possible hang, see firmware.md) (?)
+BIT   20.1  F_OVERRUN_ABORT  ; set by the Special-Rx handlers on Rx overrun (test aborted); RUN_STOP_FINISH then queues message 0Dh "BUFFER OVERFLOW"; cleared at RUN_KEY_START/stop
+BIT   20.2  F_ERR_SEEN  ; MON/BERT/SCC: error seen in this Rx interrupt (parity/framing/BCC) -> error trap (2Ch.0) and counters, cleared after the check; ECHO: flush request (buffer at 250 bytes / message end); XMIT: 8th-bit alternation for level-8 char sets (with 20h.3)
+BIT   20.3  F_END_OF_BLOCK  ; BERT Tx: block counter ran out, send trailer (BCC/CRC/pads); MON TD side: error seen (mirror of 20h.2 for the odd channel); POLL: alternates the two station-ID bytes; XMIT: toggles 8th bit of alternating sets; cleared by SCC_x_TX_SHUTDOWN
+BIT   20.4  F_BLOCK_CHECK  ; block check in use (setup byte 2 bit 2: LRC/BCC or SCC CRC; always set for BOP): Tx via SCC_x_TX_PUT_CHAR, Rx via SCC_x_RX_GET_CHAR; also "character-sync block restart" in BERT
+BIT   20.5  F_CODE_5BIT  ; 5-level code (CFG_CODE_5LEVEL): char mask 40h = 1Fh, BERT LFSR clocks 5 bits per char
+BIT   20.6  F_CODE_6BIT  ; 6-level code (CFG_CODE_6LEVEL): mask 3Fh
+BIT   20.7  F_CODE_7BIT  ; 7-level code (CFG_CODE_7LEVEL): mask 7Fh (8 bits = 21h.1; none of 20h.5-7/21h.1 -> 8 bits default in BERT tables)
+
+AREA  BITS_21  Bit flags 21h: run control, sync, conditions
+IRAM  21  FLAGS_21  1  ; bit byte, cleared by SETUP_APPLY_LINE_CONFIG and WARM_INIT_RAM
+BIT   21.0  F_CONTINUOUS  ; BERT/POLL: run CONTINUOUS (no block/cycle countdown 55h-57h); XMIT: end of user message reached (C from USER_MSG_NEXT_BYTE)
+BIT   21.1  F_CODE_8BIT  ; 8-level code (CFG_CODE_8LEVEL, also BOP): mask FFh, 8 LFSR bits per char
+BIT   21.2  F_SYNC_RUN  ; BERT: Rx pattern synchronised (sync found, TR1 started, sync LED on; cleared on sync loss); ECHO: echo transmitter running (task 3 woken); POLL/XMIT: hold/conditional-action condition (IF T.O./ComErr Tx usr, XMIT HOLD) (?)
+BIT   21.3  F_ERR_BLOCK  ; BERT: current block has errors (-> block-error counter page 3 91h-93h, error trap); POLL: communication error seen (SCC_x_POLL handlers, IF ComEr Tx usr); XMIT: hold condition from flow-control setup (?)
+BIT   21.4  F_TEST_DONE  ; test finished / time over: set by Tx ISRs when the timed run count 55h-57h expires, by BERT Rx on last block, and as idle state by RUN_STOP_FINISH; cleared by RUN_KEY_START; POLL/XMIT: third conditional action flag (?)
+BIT   21.5  F_UNUSED_21_5  ; only cleared by RESUME_SAVED_IRAM; no other access (unused) (?)
+BIT   21.6  F_IDLE_STOP  ; no test running / stop request: set by RUN_STOP_FINISH, CAP_STOP, XMIT end; tasks (POLL_TASK, BERT_HDX_TASK, ECHO, TASK_KEY_REPEAT, TASK_RUN_UPDATE) exit when set; ISR_TIMER0 ignores edges while set
+BIT   21.7  F_INSERT_ERROR  ; BERT: "insert error" request from run key 4 (RUN_KEY_TOGGLE_HOLD table); the Tx ISR flips bit 4 of one data char and clears it; cleared by RESUME_SAVED_IRAM
+
+AREA  BITS_22  Bit flags 22h: parity, protocol, running, phase
+IRAM  22  FLAGS_22  1  ; bit byte, cleared by SETUP_APPLY_LINE_CONFIG
+BIT   22.0  F_FORCED_PARITY  ; parity generated/checked in software (8-level MARK/SPACE parity, setup parity 2/3): parity bit mask 41h ORed in on Tx, checked on Rx
+BIT   22.1  F_PARITY_MARK  ; with 22h.0: 1 = MARK (bit set), 0 = SPACE; both set -> OR 41h in TX_APPLY_PARITY_MASK / SCC_x_TX_WRITE
+BIT   22.2  F_SYNC_PROTO  ; synchronous protocol (char sync or BOP) (0E38h); clear = async
+BIT   22.3  F_MASTER_BUFD  ; POLL: 1 = MASTER (POLL_START); ECHO: 1 = BUF'D (setup byte 0Eh bit 0), 0 = IMMED; BERT: set for user/FOX patterns, blocks error insertion (?); XMIT: set by XMIT_CHARSET_ASCII (?)
+BIT   22.4  F_TEST_RUNNING  ; test running: set by SCC_ENABLE_MIE_RUN (15C1h), cleared by RUN_STOP/CAP_STOP/end of test; blocks menu keys (KBD_KEY_TASK), enables timer-0 edge timing, suppresses auto power-off, "RUNNING" marker
+BIT   22.5  F_RX_PHASE  ; half-duplex turnaround: transmission finished, now receiving (SCC_x_TX_SHUTDOWN, ECHO); POLL/ECHO validate: 1 = SLAVE / receive first (LEADS_INIT_AND_START receives only); set by RUN_KEY_START, cleared by SCC_TX_START_x
+BIT   22.6  F_LINE_STOPPED  ; test/line stopped by the firmware (overrun, end of timed run, last block, POLL cycles done, CAP_STOP); TASK_RUN_UPDATE then pushes the STOP key; ALARM END condition; cleared by RUN_KEY_START
+BIT   22.7  F_TX_STOPPED  ; transmitter stopped (X-OFF / end of block), restart later: set by XMIT/BERT Tx path, cleared by the Rx ISR on X-ON which restarts Tx; BERT even Tx ISR: reset Tx int pending (WR0 28h)
+
+AREA  BITS_23  Bit flags 23h: pattern, framing, BOP
+IRAM  23  FLAGS_23  1  ; bit byte, cleared by SETUP_APPLY_LINE_CONFIG
+BIT   23.0  F_PRBS_FAMILY  ; BERT: bit-pattern test (patterns 0-5: PRBS 63..4095 and ALT; BERT_SETUP_NORMALIZE), Rx searches the sync byte; XMIT: trailer/end phase (4Fh being sent)
+BIT   23.1  F_LFSR_SUPSYN  ; BERT: LFSR PRBS pattern (TBL_B529); MON: SUPPRESS SYN (drop 39h/3Ah); XMIT: first leading char 52h sent; POLL: message compare state; PRINT_CHAR/RX_WAIT_CHAR: hold message shown on line 2
+BIT   23.2  F_PAT_SYNCED  ; BERT: Rx pattern synchronised once (set by BERT Rx ISRs), Tx uses it to decide block counting/trailer; cleared by BERT_HDX_TASK and at next block when finished
+BIT   23.3  F_XOFF_SUPCHR  ; X-OFF received, transmission held (PRINT_CHAR, XMIT Rx ISRs); MON: SUPPRESS CHAR (char in 49h dropped); BERT: idle line (all ones FFh) seen; cleared by POLL_START/BERT_HDX_TASK
+BIT   23.4  F_TD_FRAME_SYN  ; MON: TD (odd ch) inside a frame (LED logic, break = TD FRA ERR); sync Tx: send a SYN pair first / insert SYN SYN between repeats (set by CFG for sync)
+BIT   23.5  F_RD_FRAME_SYN2  ; MON: RD (even ch) inside a frame; BERT/XMIT Tx: software LRC sent once / SYN1-SYN2 alternation (SYN2 follows)
+BIT   23.6  F_BOP  ; BOP protocol (SDLC/HDLC, flags 7Eh, WR4 20h); transparent capture of CEh marker
+BIT   23.7  F_DUPLEX_MULTI  ; duplex = MULTI (setup byte 0 bit 1; also sets 24h.2): fixed delay instead of DCD wait in BERT/SCC Ext-status turnaround (?)
+
+AREA  BITS_24  Bit flags 24h: duplex, channel, timing
+IRAM  24  FLAGS_24  1  ; bit byte, cleared by SETUP_APPLY_LINE_CONFIG
+BIT   24.0  F_SEC_TIMING  ; BERT: seconds timing active (timer 1 started when pattern sync is found; cleared on resync); Ext-status ISR restarts TR1 only when set
+BIT   24.1  F_ERR_SECOND  ; errored second: set on any bit/parity/block/sync-loss error, consumed by ISR_TIMER1_50MS (JBC) -> ERR'D SEC counter
+BIT   24.2  F_HALF_DUPLEX  ; duplex HALF or MULTI (setup byte 0 bits 0/1): RTS/DCD-controlled turnaround, single-block (transmit-first) handling
+BIT   24.3  F_RX_ACTIVE  ; something received / inside a received block (BERT Rx ISRs, ECHO); POLL: matching poll/response received (POLL_RX_MATCH_MSG)
+BIT   24.4  F_ASCII_PORT  ; code is ASCII-type 7/8-level (ETB = 17h, else EBCDIC 26h; CFG_CODE_7/8LEVEL); INPUT/OUTPUT/PRINT: port select (IO_SELECT_PORT copies old 24h.6 here): set = transmit on odd channel
+BIT   24.5  F_TX_DONE  ; POLL: transmission finished / message sent; ECHO: transmitting (set at start, cleared when the block is sent); BERT_HDX_TASK: alternates each pass (block countdown every second pass)
+BIT   24.6  F_TX_ODD_DTE  ; transmit channel / role: 1 = transmit on odd SCC channel (ch A, TD) and receive on even = DTE (setup byte 0 bit 4 clear); 0 = DCE (Tx even, Rx odd); selects latch bits 2Dh.0-2, trap line, capture slot
+BIT   24.7  F_SOFT_BCC  ; software LRC/BCC (accumulators 28h/29h) instead of SCC CRC
+
+AREA  BITS_25  Bit flags 25h: shift state, flow control, sources
+IRAM  25  FLAGS_25  1  ; bit byte, cleared by SETUP_APPLY_LINE_CONFIG
+BIT   25.0  F_FIGS_ODD  ; capture: 5-level FIGS/LTRS shift state of the odd channel (slot 1); cleared by CAP_INIT and RUN_KEY_TOGGLE_HOLD
+BIT   25.1  F_FIGS_EVEN  ; capture: 5-level FIGS/LTRS shift state of the even channel (slot 2)
+BIT   25.2  F_CODE_5LEVEL  ; code is 5-level (EBCD / Baudot: code 3 or 4) -> track FIGS/LTRS in capture (CAP_INIT)
+BIT   25.3  F_CODE_ITA2  ; Baudot ITA2 (code 4): FIGS = 1Bh / LTRS = 1Fh, else 1Ch/1Fh
+BIT   25.4  F_OUTSYNC_CHK  ; out-of-sync / message-end char counting enabled (setup byte 0Ch high nibble != 0): char 3Bh counted in 3Dh/47h, after 3Ch occurrences -> hunt
+BIT   25.5  F_XONXOFF_511T  ; X-ON/X-OFF flow control enabled (OUTPUT, XMIT); BERT: 511T framed pattern variant; POLL: data seen in the Rx buffer
+BIT   25.6  F_USER_SOURCE  ; text/pattern source is a user message (XMIT source 2/3, BERT user pattern); POLL: end of expected message reached
+BIT   25.7  F_TIMED_RUN  ; BERT: timed run (page 2 ADh bit 0): 24-bit countdown 55h-57h, 21h.4 at expiry
+
+AREA  BITS_26  Bytes 26h-29h: LFSRs, LRC, scratch
+| 26h-29h are bit-addressable but used mostly as bytes. In BERT 26h/27h is the receive LFSR and
+| 28h/29h the transmit LFSR (both seeded A1h/44h); bit 7 of each takes the feedback bit.
+| Outside BERT 28h/29h are the software LRC accumulators and 26h/27h are print scratch.
+IRAM  26  RX_LFSR_LO  1  ; BERT: Rx LFSR low byte (TASK_BERT_RX_COMPARE, seed A1h); printing: loop index / scratch (station index PRINT_POLL_RESULTS, message number PRINT_USER_MESSAGES, protocol byte PRINT_SETUP_LINE_PARAMS, HEX_FORMAT_DATA16)
+BIT   26.7  RX_LFSR_FB  ; BERT: feedback bit shifted into the Rx LFSR (MOV 26h.7,C)
+IRAM  27  RX_LFSR_HI  1  ; BERT: Rx LFSR high byte (seed 44h, 00h at start); FFh = X-ON/X-OFF active (BERT_SET_27_FROM_A6) checked by BERT Rx ISRs (?); decode: 5-level shift state (TBL_354F, BUF_PUT_DECODED_IF_VALID)
+IRAM  28  TX_LFSR_LO  1  ; BERT: Tx LFSR low byte (seed A1h, taps 4Ch/4Fh); LRC/BCC accumulator of the odd channel (SCC_ODD_TX/RX); DIAG: RR0 of ch B (even)
+BIT   28.3  DIAG_RR0B_DCD  ; DIAG_INTERFACE_TEST: RR0 ch B bit 3 (DCD)
+BIT   28.4  DIAG_RR0B_SYNC  ; DIAG: RR0 ch B bit 4 (sync/hunt)
+BIT   28.5  DIAG_RR0B_CTS  ; DIAG: RR0 ch B bit 5 (CTS)
+BIT   28.7  TX_LFSR_FB  ; BERT: feedback bit shifted into the Tx LFSR (MOV 28h.7,C)
+IRAM  29  TX_LFSR_HI  1  ; BERT: Tx LFSR high byte (seed 44h); LRC/BCC accumulator of the even channel (SCC_EVEN_TX/RX, END_OF_BLOCK sends 29h); DIAG: RR0 of ch A (odd)
+BIT   29.3  DIAG_RR0A_DCD  ; DIAG: RR0 ch A bit 3 (DCD)
+BIT   29.4  DIAG_RR0A_SYNC  ; DIAG: RR0 ch A bit 4 (sync/hunt)
+BIT   29.5  DIAG_RR0A_CTS  ; DIAG: RR0 ch A bit 5 (CTS)
+BIT   29.7  DIAG_FAIL_SEEN  ; DIAG_INTERFACE_TEST: a lead failure was reported (also RR0 ch A bit 7) - skips the dependent lead tests
+
+AREA  BITS_2A  Bytes 2Ah/2Bh: TIMER- state machine
+| Elapsed-time measurement between two conditions on the E1/E2 inputs (P3.5 = T1 = E1,
+| P3.4 = T0 = E2), run by ISR_TIMER0_1MS through the 3-byte LJMP table 8797h; result in 34h-36h.
+IRAM  2A  TMR_STATES  1  ; low nibble = start-condition state index (cond*3), high nibble = stop-condition state (TIMER_RESET_ARM from page 2 AFh)
+IRAM  2B  TMR_FLAGS  1  ; timer flags (below); cleared by TIMER_KEY_CLEAR / TIMER_RESET_ARM
+BIT   2B.2  TMR_ARM_STOP  ; armed / waiting-for-level-change flag of the second phase (?)
+BIT   2B.3  TMR_ARM_START  ; armed flag, cleared when an edge condition's input is already at the opposite level (TIMER_ARM_E1M..E2S) (?)
+BIT   2B.4  TMR_E2_LEVEL  ; saved level of E2 (P3.4/T0)
+BIT   2B.5  TMR_E1_LEVEL  ; saved level of E1 (P3.5/T1)
+BIT   2B.6  TMR_STARTED  ; start condition occurred: counting, state taken from 2Ah high nibble; TIMER_SHOW shows the start label
+BIT   2B.7  TMR_STOPPED  ; stop condition occurred: measurement done (TIMER_SHOW stop label, TASK_RUN_UPDATE)
+
+AREA  BITS_2C  Byte 2Ch: trap and capture flags
+| Low 5 bits = trap condition mask from TRAP_COND_MASK_TBL (A771h) by condition
+| ERROR/E1M/E1S/SYLOS/user (page 1 5Fh high nibble); upper bits = capture state.
+IRAM  2C  TRAP_FLAGS  1  ; written as a whole by CAP_INIT (condition mask)
+BIT   2C.0  TRAP_ON_ERROR  ; trap condition ERROR armed (parity/BCC/framing/bit errors, POLL time-out)
+BIT   2C.1  TRAP_ON_E1_MARK  ; trap condition E1M: E1 (T1 pin) high, checked in ISR_TIMER0_1MS
+BIT   2C.2  TRAP_ON_E1_SPACE  ; trap condition E1S: E1 (T1 pin) low
+BIT   2C.3  TRAP_ON_SYNLOSS  ; trap condition SYLOS: sync loss (BERT, MON outsync)
+BIT   2C.4  TRAP_ON_USER  ; trap condition user message: sequence compare in CAP_STORE_x_FORCE (A58Bh)
+BIT   2C.5  CAP_WRAPPED  ; capture ring buffer wrapped (pages 08h-1Fh); CAP_FREEZE_VIEW then starts the view at the oldest record
+BIT   2C.6  CAP_FROZEN  ; capture frozen (CAP_STOP): CAP_STORE_ODD_CH/EVEN_CH store nothing
+BIT   2C.7  TRAP_TRIGGERED  ; trap fired (TRAP_TRIGGER): post-trigger count 37h/38h runs, view centred on trigger
+
+AREA  BITS_2D  Byte 2Dh: shadow of the output latch FB00h
+| FB00h is write-only; every change is made in 2Dh and then the whole byte is written.
+| Values: 83h after WARM_INIT_RAM, 81h/86h INPUT/OUTPUT port select, 7Bh/FBh during self-test.
+IRAM  2D  LATCH_SHADOW  1  ; copy of output latch FB00h (bits below)
+BIT   2D.0  LATCH_DTE  ; set when transmitting on the odd channel (24h.6 = DTE, bits 1/2 cleared); MON sets bits 0-1 (DTE/DCE relay / lead drivers) (?)
+BIT   2D.1  LATCH_DCE_1  ; set for DCE role (24h.6 clear) together with 2Dh.2; MON: on (?)
+BIT   2D.2  LATCH_DCE_2  ; set for DCE role (24h.6 clear); MON: off (?)
+BIT   2D.3  LATCH_SYNC_LED  ; sync/data indicator LED (LED_SYNC_ON/OFF, MON data LED) (?)
+BIT   2D.4  LATCH_SYNLOSS_LED  ; sync lost / error LED; ALARM SYNLOSS condition; cleared by BERT_CLEAR_RESULTS (?)
+BIT   2D.5  LATCH_TRAP_OUT  ; trap output / LED, set by TRAP_TRIGGER, cleared by CAP_INIT
+BIT   2D.7  LATCH_BEEPER  ; beeper, active low (TASK_BEEPER: clear = tone on)
+
+AREA  BITS_2E  Bytes 2Eh/2Fh: task ready flags
+| One ready flag per cooperative task (TASK_ENTRY_TBL 84A4h). SCHEDULER (8671h) takes them with
+| JBC: 2Eh.0-7 by fixed priority, 2Fh.0-7 round-robin. TASK_SET_READY ORs a mask into the byte,
+| TASK_TIMERS_DECREMENT sets the flag when a task's 1 ms / 128 ms timer (page 1 81h+n/91h+n) expires.
+IRAM  2E  TASK_READY_LO  1  ; ready flags tasks 0-7 (fixed priority, bank 1)
+BIT   2E.0  RDY_T0_TICK  ; task 0 TASK_TICK, set every 1 ms by ISR_TIMER0_1MS (and by itself)
+BIT   2E.1  RDY_T1_BERT_CMP  ; task 1 TASK_BERT_RX_COMPARE, woken by BERT Rx ISRs / Ext-status
+BIT   2E.2  RDY_T2_DTR  ; task 2 TASK_DTR_DELAY, woken by SCC_RX_ENABLE_ODD (delayed DTR)
+BIT   2E.3  RDY_T3_ECHO  ; task 3 ECHO task loop (6617h), woken by ECHO Rx ISRs
+BIT   2E.4  RDY_T4_NULL  ; task 4: null entry B314h (unused)
+BIT   2E.5  RDY_T5_NULL  ; task 5: null entry B314h (unused)
+BIT   2E.6  RDY_T6_NULL  ; task 6: null entry B314h (unused)
+BIT   2E.7  RDY_T7_BEEPER  ; task 7 TASK_BEEPER, woken by BEEP_REQUEST
+IRAM  2F  TASK_READY_HI  1  ; ready flags tasks 8-15 (round-robin, bank 2)
+BIT   2F.0  RDY_T8_KEY  ; task 8 KBD_KEY_TASK, woken by ISR_INT1_KEYBOARD/KBD_PUSH_CODE
+BIT   2F.1  RDY_T9_TRAPEND  ; task 9 TASK9_TRAP_PULSE_END (releases TXD trap pulse), woken by TRAP_TRIGGER
+BIT   2F.2  RDY_T10_RUNUPD  ; task 10 TASK_RUN_UPDATE, woken by RUN_KEY_START
+BIT   2F.3  RDY_T11_POLL  ; task 11 POLL_TASK, woken by SCC_POSTINIT_POLL
+BIT   2F.4  RDY_T12_KEYREP  ; task 12 TASK_KEY_REPEAT, woken by MAIN_INIT / RUN_STOP_FINISH
+BIT   2F.5  RDY_T13_LCD  ; task 13 TASK_LCD_REFRESH, woken by MAIN_INIT, INPUT_DATA_ERROR
+BIT   2F.6  RDY_T14_NULL  ; task 14: null entry B314h (unused, only timer path)
+BIT   2F.7  RDY_T15_BERT_HDX  ; task 15 BERT_HDX_TASK, woken by SCC_POSTINIT_BERT
+
+AREA  IRAM_VARS  Variables 30h-63h
+| 30h-33h are permanent system variables. 34h-63h are cleared by WARM_INIT_RAM and saved/restored
+| (48 bytes) with the flag bytes to page 3 98h.. by CAP_FREEZE_VIEW / RESUME_SAVED_IRAM so the
+| results of the last run survive. Most of 37h-63h are overlaid: each operating mode uses them
+| for its own counters and pointers. Multi-byte values are little-endian (low byte first).
+| 39h-3Eh and 48h double as the SAVE_REGS/RESTORE_REGS area (R2,R0,P1,B,DPH,DPL,R1) used only
+| by PRINT_CHAR and RX_WAIT_CHAR (printing/INPUT/OUTPUT, no line test active).
+| MON counters (24-bit, 32-bit for bytes): TD FRA 4Ah, RD FRA 4Dh, TD PAR 50h, RD PAR 53h,
+| TD FRAMES 56h, RD FRAMES 59h, TD BYTES 5Ch, RD BYTES 60h (BCC errors/TD-RD frames on page 3).
+| BERT counters: bits 59h-5Ch, bit errors 5Dh-60h, parity errors 61h-63h (BERT_CLEAR_RESULTS).
+IRAM  30  TASK_CUR  1  ; number of the running task 0-15 (SCHEDULER 86FAh); used by TASK_SLEEP_*/EXIT/SUSPEND to index page 1 62h+2n / 81h+n / 91h+n; INPUT_FATAL_ERROR forces 8
+IRAM  31  MENU_CUR  1  ; current menu = operating mode (0 MON, 1 BERT, 2 ECHO, 3 POLL, 6 INPUT, 8 OUTPUT, 9 XMIT; 4/5/7 unused) set by MENU_GOTO, restored from page 1 61h at stop
+IRAM  32  MODE_X3  1  ; 3 * running mode: index into LJMP tables 833Eh/835Dh/837Eh and the per-source blocks of SCC_VECTOR_TABLE (ISR_INT0_SCC ORL A,32h); set by RUN_KEY_START/IO_RUN_PREPARE
+IRAM  33  TICK_PRESC  1  ; TASK_TICK 128-tick prescaler for the slow task timers (init 80h); BERT Tx ISRs read it for block time measurement (page 3 7Ah/7Bh) (?)
+IRAM  34  TMR_ELAPSED  3  ; TIMER- elapsed time in ms, 24-bit 34h-36h, counted by the ISR_TIMER0 state machine (T0ISR_ST_*), cleared by TIMER_RESET_ARM/TIMER_KEY_CLEAR, shown by TIMER_SHOW
+IRAM  35  TMR_ELAPSED_MID  1  ; middle byte of 34h-36h
+IRAM  36  TMR_ELAPSED_HI  1  ; high byte of 34h-36h
+IRAM  37  POSTTRIG_CNT_LO  1  ; MON/capture: post-trigger record count low (CAP_INIT: POS 08FEh, CTR 04FEh, POLL 08A8h/04D4h, PRE 0; DJNZ per record after trigger, 0 -> CAP_STOP); OUTPUT/PRINT_CHAR: character mask (copy of 40h)
+IRAM  38  POSTTRIG_CNT_HI  1  ; capture: post-trigger record count high; OUTPUT/PRINT_CHAR: forced-parity bits ORed in (copy of 41h)
+IRAM  39  SYN1_CHAR  1  ; SYN1 / idle / fill char from setup byte 3 (masked 40h); BOP 7Eh; BERT PRBS FFh, AAh fill (SCC_POSTINIT_BERT); BOP end-of-block wait count; XMIT protocol 2 flag count 4; SAVE_REGS: R2
+IRAM  3A  SYN2_CHAR  1  ; SYN2 char (setup byte 4 if byte 1 bit 3, else = SYN1); BOP 7Eh; BERT Rx: previous byte for bit-shift pattern sync; SAVE_REGS: R0
+IRAM  3B  OUTSYNC_CHAR  1  ; out-of-sync / message-end character (setup byte 0Dh masked): MON/XMIT sync - after 3Ch of them re-enter hunt; BERT async message-end count; SAVE_REGS: P1
+IRAM  3C  OUTSYNC_CNT  1  ; "# OF OUTSYNC" count (setup byte 0Ch high nibble), reload value of 3Dh/47h; SAVE_REGS: B
+IRAM  3D  OUTSYNC_CNT_ODD  1  ; out-of-sync char countdown, odd channel (SCC_ODD_RX_GET_CHAR, XMIT/BERT Rx odd); SAVE_REGS: DPH
+IRAM  3E  CH_STATE_ODD  1  ; odd-channel block/frame state (SCC_ODD_TX_PUT_CHAR/RX_GET_CHAR/END_OF_BLOCK): bit0 block/frame ended (EOF), bit1 block active, bit2 sync/block mode (?), bit3 parity check off (?), bit4 transparent (DLE STX), bit5 trailer sent, bit6 DLE toggle, bit7 inside STX..ETX; POLL: status of the transmit channel; SAVE_REGS: DPL
+IRAM  3F  CH_STATE_EVEN  1  ; even-channel block/frame state (same bits as 3Eh, SCC_EVEN_*); PRINT_CHAR: character being printed
+IRAM  40  CHAR_MASK  1  ; character mask from code level: 1Fh/3Fh/7Fh/FFh (CFG_CODE_xLEVEL); ANDed into every Tx/Rx char and setup chars
+IRAM  41  PARITY_BIT  1  ; bit position just above the data bits (20h/40h/80h): ORed in for software MARK parity (22h.0+22h.1), checked on Rx
+IRAM  42  CAP_WR_OFS  1  ; capture write pointer, offset within the page (3-byte records); trigger position copied to page 1 5Ch, view to page 1 5Ah by TASK_RUN_UPDATE
+IRAM  43  CAP_WR_PAGE  1  ; capture write pointer, P1 value of the page (E8h-FFh = XRAM pages 08h-1Fh); wraps to 45h
+IRAM  44  CAP_START_OFS  1  ; capture buffer start offset (wrap target, CAP_INIT)
+IRAM  45  CAP_START_PAGE  1  ; capture buffer start page (P1 value; POLL starts at page 09h)
+IRAM  46  BERT_PATTERN  1  ; BERT pattern type (setup byte 0Eh low nibble): 0 63, 1 511, 2 511T, 3 2047, 4 4095, 5 ALT, 6 FOX, 7 FOXT, 8 user; dispatch JTBL_AD78/TBL_B529/JTBL_BC96
+IRAM  47  OUTSYNC_CNT_EVEN  1  ; out-of-sync char countdown, even channel (SCC_EVEN_RX_GET_CHAR): at 0 R7 = 80h sync lost
+IRAM  48  RXBUF_WR  1  ; BERT/ECHO/POLL: write index of the page-0 receive buffer (Rx ISRs); XMIT: pad/prefix count (reload 4Eh); SAVE_REGS: R1
+IRAM  49  RXBUF_RD  1  ; BERT/ECHO/POLL: read index of the page-0 buffer (TASK_BERT_RX_COMPARE, ECHO_GET_TX_CHAR, POLL_RX_MATCH_MSG); XMIT: SYN/fill char count (reload 55h); MON: suppress character
+IRAM  4A  RXBUF_CNT  1  ; BERT: chars pending in the Rx buffer; ECHO: bytes in echo buffer (FFh = full); XMIT: repeat count reload; MON: TD FRA ERR low (24-bit 4Ah-4Ch)
+IRAM  4B  BERT_RXBLK_LO  1  ; BERT task: Rx block char counter low (reload page 3 71h); MON: TD FRA ERR mid
+IRAM  4C  PRBS_TAP_LO  1  ; BERT: LFSR tap mask low (0Ch/08h/00h/05h) or ALT byte 55h/AAh; Rx block counter high for user/FOX patterns; MON: TD FRA ERR high
+IRAM  4D  BERT_RXISR_CNT_LO  1  ; BERT Rx ISR: block char counter low (end of block bookkeeping); MON: RD FRA ERR low (24-bit 4Dh-4Fh)
+IRAM  4E  BERT_RXISR_CNT_HI  1  ; BERT Rx ISR: block char counter high; BERT task FOX/FOXT: pointer into the expected text; POLL: 1 ms x 100 sub-counter; XMIT: pad count reload; MON: RD FRA ERR mid
+IRAM  4F  PRBS_TAP_HI  1  ; BERT: LFSR tap mask high (00h/80h/A0h/30h); POLL: current station index; XMIT: trailer/end char; MON: RD FRA ERR high
+IRAM  50  TXBLK_CNT  1  ; BERT/XMIT Tx: chars left in block / char-set buffer; ECHO: message-end count; MON: TD PAR ERR low (24-bit 50h-52h)
+IRAM  51  TXBUF_PTR  1  ; BERT/XMIT Tx: pointer into page 3 text buffer (98h..); ECHO: message-end buffer index; MON: TD PAR ERR mid
+IRAM  52  RXBLK_POS  1  ; BERT task: char position in block (511T frame bit); POLL: pointer to expected message descriptor (BEh/C4h..); XMIT: first leading char; MON: TD PAR ERR high
+IRAM  53  ERRHIST_PTR  1  ; BERT: pointer into the 8-entry error-pattern history page 3 F8h-FFh / Rx previous byte; POLL: station match bit mask; ECHO: MESSAGE END char; MON: RD PAR ERR low (24-bit 53h-55h)
+IRAM  54  SYNLOSS_CNT  1  ; BERT: consecutive bad chars before sync loss (8; 3/10h variants), HDX delay in 128 ms units; POLL: time-out countdown in 100 ms units; MON: RD PAR ERR mid
+IRAM  55  RUN_COUNT  3  ; BERT: timed-run / remaining block count 24-bit 55h-57h; POLL: remaining poll cycles; XMIT: 55h SYN-count reload, 56h fill char, 57h second leading char; MON: RD PAR ERR high (55h), TD FRAMES (56h-58h)
+IRAM  56  RUN_COUNT_MID  1  ; middle byte of 55h-57h; XMIT fill char; MON TD FRAMES low
+IRAM  57  RUN_COUNT_HI  1  ; high byte of 55h-57h; XMIT second leading char; MON TD FRAMES mid
+IRAM  58  BITS_PER_CHAR  1  ; BERT: bits per char 5..8 (7 for 511T frame), added to the bits counter; XMIT: number of messages left; MON: TD FRAMES high
+IRAM  59  BERT_BITS  4  ; BERT: bits received, 32-bit 59h-5Ch; XMIT: 59h repeat count, 5Ah repeat-forever flag (?), 5Bh no-header flag (?), 5Ch second-leading-char sent; MON: RD FRAMES 59h-5Bh
+IRAM  5A  BERT_BITS_B1  1  ; byte 1 of 59h-5Ch; XMIT repeat-forever flag (?); MON RD FRAMES mid
+IRAM  5B  BERT_BITS_B2  1  ; byte 2 of 59h-5Ch; XMIT skip-header flag (?); MON RD FRAMES high
+IRAM  5C  BERT_BITS_B3  1  ; byte 3 of 59h-5Ch; XMIT leading-char state; MON: TD BYTES low (32-bit 5Ch-5Fh)
+IRAM  5D  BERT_BITERR  4  ; BERT: bit errors, 32-bit 5Dh-60h (BERT_PAGE_ERROR_RATES); XMIT: 1 = keyboard mode; MON: TD BYTES
+IRAM  5E  BERT_BITERR_B1  1  ; byte 1 of 5Dh-60h; XMIT: keyboard byte queued flag; MON TD BYTES
+IRAM  5F  BERT_BITERR_B2  1  ; byte 2 of 5Dh-60h; XMIT: queued keyboard byte; MON TD BYTES high
+IRAM  60  BERT_BITERR_B3  1  ; byte 3 of 5Dh-60h; XMIT: first typed hex digit; MON: RD BYTES low (32-bit 60h-63h)
+IRAM  61  PAR_ERR  3  ; BERT/SCC Special-Rx: parity errors 24-bit 61h-63h; XMIT: 61h second typed hex digit, 62h X-OFF char, 63h X-ON char; MON: RD BYTES
+IRAM  62  PAR_ERR_MID  1  ; middle byte of 61h-63h; XMIT X-OFF character (page 2 A8h); MON RD BYTES
+IRAM  63  PAR_ERR_HI  1  ; high byte of 61h-63h; XMIT X-ON character (page 2 A7h); MON RD BYTES high
+
+AREA  STACK  Stack 64h-7Fh
+| SP is set to 63h by COLD_START (0021h), MAIN_INIT (84C9h) and the PRINT_CHAR abort path
+| (9745h), so the stack occupies 64h-7Fh (28 bytes). Tasks do not keep a stack: the scheduler
+| enters a task with PUSH resume-address/RET, TASK_EXIT drops the caller's return address,
+| so task code must sleep/yield only at its top level. Worst case nesting = task call chain +
+| a low-priority ISR (PSW/A/DPTR/B/P1 saves) + ISR_INT0_SCC (6 pushes + return).
+| The DIAG RAM test temporarily uses SP = 08h (C607h) while 08h-7Fh is tested.
+IRAM  64  STACK_AREA  28  ; hardware stack, grows upward from 64h to 7Fh (SP = 63h initially)

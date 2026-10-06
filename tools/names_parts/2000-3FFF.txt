@@ -1,0 +1,149 @@
+# Names for entries 2000h-3FFFh (Datatest-II Plus V18.e)
+# Note: 2000h-2216h is the tail of the even-channel BERT Tx ISR that starts at 1E32h
+# (SCC_VECTOR_TABLE 8243h, mode index 1); its labels belong to that routine.
+
+# --- SCC Tx interrupt handlers, BERT mode (mode index 1 = 32h value 3) ---------------------
+2075  ISR_SCC_TX_EVEN_BERT_PART2    ; second half of ISR_SCC_TX_EVEN_BERT (even-channel BERT Tx-empty handler, 2075h-2216h); entered by fall-through/branches, not a separate function
+2217  ISR_SCC_TX_ODD_BERT          ; odd-channel Tx-buffer-empty ISR for BERT (vector 8263h, also from 5FB9h): sends PRBS (LFSR 28h/29h, taps 4Ch/4Fh, 5-8 bit chars), ALT or user pattern, block trailer/pads, WR0=38h + RETI
+
+# --- BERT setup menu (menu 1) -------------------------------------------------------------
+25FC  BERT_SETUP_MENU              ; menu 1 entry (MENU_GOTO 1): select BERT pattern 63/511/511T/2047/4095/ALT/FOX/FOXT/user (xram 1Eh) with user message number
+2697  BERT_EDIT_TEST_LENGTH        ; edit BERT length: CONTINUOUS or 10eN bits (xram 1Ch low nibble, bit3 = 10e mode)
+2713  BERT_LENGTH_SET_10E          ; key handler: switch test length from CONTINUOUS to 10eN (sets bit 3) and redisplay
+2733  BERT_STORE_TEST_LENGTH       ; store edited length nibble (page 2 FAh) into low nibble of xram 1Ch
+2743  BERT_EDIT_TIMEOUT            ; edit "TIMEOUT = nnn sec" (xram 1Fh, decimal)
+276F  BERT_FMT_TIMEOUT             ; build "TIMEOUT = nnn sec" in LCD line-2 buffer from xram 1Fh
+27B7  BERT_EDIT_SIMPLEX            ; "SIMPLEX ? N/Y" field (xram ADh bit 0)
+27F6  BERT_SHOW_HEADER             ; menu 1 init: build line 1 "BERT-<pattern>-CONT" / "-10eN" (user pattern shows "user<n>")
+2893  BERT_START_CHECK             ; start-test check for BERT (TBL_8417[1]): reject FOX with code 5 (msg 0Fh) or empty user msg; load T1 (16CCh), 6Ch=20, enable ET1
+
+# --- BERT run-time results display (TBL_83EF[1]) ------------------------------------------
+28CE  BERT_RESULT_PAGE_PREV        ; results page index (xram ACh) - 1, wraps 0 -> 9
+28DA  BERT_RESULT_PAGE_NEXT        ; results page index (xram ACh) + 1, wraps 9 -> 0
+28E5  BERT_NOP_HOOK                ; RET stub (BERT entry of per-menu table at 83DBh)
+28E6  BERT_RUN_DISPLAY_LOOP        ; show results page, wait for key, dispatch via key table 28F4h
+290A  BERT_KEY_CLEAR_RESULTS       ; key: clear BERT counters and redisplay
+290F  BERT_KEY_SCROLL_FWD          ; key: on buffer page (7) with FOX/FOXT/user pattern scroll captured data +1 (SUB_A7C1, R7=1)
+2927  BERT_KEY_SCROLL_BACK         ; key: as BERT_KEY_SCROLL_FWD with R7=FFh (scroll back)
+292B  BERT_KEY_NEXT_PAGE           ; key: next results page; on buffer page with fast key (B5h=85h) jump to buffer end
+2943  BERT_KEY_PREV_PAGE           ; key: previous results page; on buffer page with fast key jump to buffer start
+295B  CAP_VIEW_GOTO_END            ; capture-buffer view pointer (page 1 5Ah) := write/newest pointer (5Ah <- 58h)
+2973  CAP_VIEW_GOTO_START          ; view pointer := oldest entry (56h) advanced by 16 entries of 3 bytes (first full screen) (?)
+2991  BERT_CLEAR_RESULTS           ; clear BERT counters (int RAM 59h-63h, page 3 7Eh-93h), clear LED bit 2Dh.4 on latch FB00, then 78C0h
+29BC  BERT_SHOW_RESULT_PAGE        ; display results page ACh (0-9) via TBL_29C9 (also TBL_842B[1] refresh)
+29DD  BERT_PAGE_BITS               ; page 0: BITS RECD (int RAM 59h) / BIT ERRS (5Dh)
+2A04  BERT_PAGE_BLOCKS             ; page 1: BLKS RECD (page 3 8Eh) / BLK ERRS (91h)
+2A3D  BERT_PAGE_SECONDS            ; page 2: ERFREE SEC (page 3 81h) / ERR'D SEC (7Eh)
+2A76  BERT_PAGE_SYNCLOST_TIMEOUTS  ; page 3: SYNC LOST (page 3 8Ch) / TIME OUTS (8Ah word)
+2AA1  BERT_PAGE_ERROR_RATES        ; page 4: BERT = biterrs/bits and BLERT = blkerrs/blks as 0.0000e-00 (SUB_4178 + FMT_FRACTION_SCI)
+2B6D  BERT_PAGE_PAR_BCC_ERRS       ; page 5: PAR ERRORS (int RAM 61h) / BCC ERRORS (page 3 84h)
+2B9D  BERT_PAGE_FRAME_NOSYNC       ; page 6: FRAME ERRS (page 3 87h) / NO SYNC (8Dh)
+2C91  BERT_PRINT_SETUP             ; print BERT setup (header, timeout, SIMPLEX Y/N, line setup) (TBL_847B[1])
+2CC6  BERT_PRINT_RESULTS           ; print all BERT result pages and the capture buffer (TBL_848F[1])
+
+# --- Transmit (XMIT) setup menu (menu 9) ---------------------------------------------------
+2CF7  XMIT_SETUP_MENU              ; menu 9 entry (MENU_GOTO 9): 86h -> flow control, 87h -> source field
+2D08  XMIT_EDIT_SOURCE             ; field: transmit PATTERN / KEY / usr (xram 9Ch bits 0-1) + user message # (A1h high nibble)
+2D4D  XMIT_NEXT_FIELD_BY_SOURCE    ; continue by source type: pattern -> LINE LENGTH, key -> done, user -> NEWLINE
+2D84  XMIT_EDIT_LINE_LENGTH        ; edit LINE LENGTH (xram 9Eh, decimal)
+2DC2  XMIT_LINE_LENGTH_NEXT        ; after LINE LENGTH: 0 -> FLOW CONTROL, else NEWLINE
+2DCB  XMIT_FMT_LINE_LENGTH         ; build "LINE LENGTH= nnn" in line-2 buffer
+2DF2  XMIT_EDIT_NEWLINE            ; edit NEWLINE (two hex chars, xram 9Fh/A0h)
+2E22  XMIT_NEWLINE_BACK            ; back from NEWLINE: to source field or LINE LENGTH
+2E30  XMIT_FMT_NEWLINE             ; build "NEWLINE = hh-hh" in line-2 buffer
+2E45  XMIT_EDIT_NUM_PADS           ; edit "# OF PADS" (xram A1h low nibble)
+2E77  XMIT_NUM_PADS_NEXT           ; after # OF PADS: nonzero -> PAD CHARC, else PAGE LENGTH
+2E81  XMIT_FMT_NUM_PADS            ; build "# OF PADS= n" in line-2 buffer
+2E96  XMIT_EDIT_PAD_CHAR           ; edit PAD CHARC (hex, xram A2h)
+2EC1  XMIT_FMT_PAD_CHAR            ; build "PAD CHARC= hh" in line-2 buffer
+2ED1  XMIT_EDIT_PAGE_LENGTH        ; edit PAGE LENGTH (xram A3h, decimal)
+2F0C  XMIT_PAGE_LENGTH_NEXT        ; after PAGE LENGTH: nonzero -> FORM-FEED, else FLOW CONTROL
+2F14  XMIT_FMT_PAGE_LENGTH         ; build "PAGE LENGTH= nnn" in line-2 buffer
+2F37  XMIT_EDIT_FORM_FEED          ; edit FORM-FEED char (hex, xram A4h)
+2F62  XMIT_FMT_FORM_FEED           ; build "FORM-FEED= hh" in line-2 buffer
+2F72  XMIT_EDIT_NUM_PAGES          ; edit "# OF PAGES" (xram A5h, decimal)
+2FA5  XMIT_FMT_NUM_PAGES           ; build "# OF PAGES = nnn" in line-2 buffer
+2FC8  XMIT_EDIT_FLOW_CONTROL       ; "FLOW CONTROL? Y/N" (xram A6h bit 2)
+300C  XMIT_FLOW_CONTROL_NEXT       ; after FLOW CONTROL: N -> done (431Dh), Y -> flow-control unit
+3015  XMIT_EDIT_FLOW_UNIT          ; flow control per CHARC / LINE / PAGE (xram A6h bits 0-1)
+3056  XMIT_EDIT_XON_XOFF           ; edit X-ON / X-OFF characters (hex, xram A7h/A8h)
+3067  XMIT_PARSE_XON_XOFF          ; parse the two hex fields of the X-ON/X-OFF line into xram A7h/A8h
+30CD  XMIT_FMT_XON_XOFF            ; build "X-ON=hh X-OFF=hh" in line-2 buffer
+30E4  XMIT_SHOW_HEADER             ; menu 9 init: line 1 "XMIT-P-L000-P000" (source P/K/USER:n, line length, page length)
+3125  XMIT_USER_MSG_DIGIT          ; A = hex ASCII digit of user message number (xram A1h high nibble)
+31F2  XMIT_START_CHECK             ; start-test check (TBL_8417[9]): error 14h/17h for invalid source/line combinations, empty user msg
+32D4  XMIT_PRINT_SETUP             ; print all XMIT settings (source, line/page format, pads, flow control, X-ON/X-OFF) (TBL_847B[9])
+
+# --- Transmit run-time display (TBL_83EF[9]) -----------------------------------------------
+322C  XMIT_RUN_PAGE_PREV           ; run display page (xram 9Ch bits 2-3) - 1, wraps 0 -> 2
+3241  XMIT_RUN_PAGE_NEXT           ; run display page (xram 9Ch bits 2-3) + 1, wraps 2 -> 0
+3254  XMIT_NOP_HOOK                ; RET stub (XMIT entry of per-menu table at 83DBh)
+3255  XMIT_RUN_DISPLAY_LOOP        ; show run page, wait for key, dispatch via key table 3263h
+3279  XMIT_KEY_CLEAR               ; key: clear results (437Dh) and redisplay
+327E  XMIT_KEY_PREV_PAGE           ; key: previous page; on buffer page with fast key jump to buffer start
+3297  XMIT_KEY_NEXT_PAGE           ; key: next page; on buffer page with fast key jump to buffer end
+32B0  XMIT_KEY_SCROLL_FWD          ; key: scroll capture buffer +1 (SUB_A7C1, R7=1)
+32B7  XMIT_KEY_SCROLL_BACK         ; key: scroll capture buffer -1 (R7=FFh)
+32BB  XMIT_SHOW_RUN_PAGE           ; show run page 9Ch bits 2-3: 0 = buffer view (A8E6h), 1 = MENU_INIT_CURRENT, 2 = MENU_INIT_ALT
+
+# --- User messages / capture buffer printout, character mnemonics --------------------------
+34D1  MSG_LOAD_PTR_STATE           ; DPTR, R3, R4 <- page XRAM 51h-54h (message/buffer walk state)
+34E5  MSG_SAVE_PTR_STATE           ; page XRAM 51h-54h <- DPTR, R3, R4
+34F9  PUT_MNEMONIC                 ; copy 2-char mnemonic #A from table @DPTR to @R0, then one space
+350D  PUT_SPACES                   ; store R7 spaces at XRAM @R0 (R0 advances)
+3514  PUT_TABLE_CHAR               ; A = code byte @(A+DPTR), then PUT_PRINTABLE_CHAR
+3515  PUT_PRINTABLE_CHAR           ; printable 21h-7Eh -> char + 2 spaces, else 3 spaces (3-column cell)
+352E  NEGATE_DPTR                  ; DPTR = -DPTR (two's complement)
+3542  PUT_DECODED_CHAR             ; char @R1 -> 3-column cell by code set (page XRAM 56h): ASCII/EBCDIC/EBCD/Baudot (shift state 27h)/user table, control codes as mnemonics (33DDh)
+3627  PUT_DECODED_USER_CODE        ; code set 4: translate char via user code table (page 1 pointer by 59h) and print
+364D  MSG_ADVANCE_PTR              ; load state, R3:R4 += 1, save state, R1++
+365A  PRINT_USER_MESSAGES          ; print "USER MESSAGES:", for each of 16 messages "USER-n-len-CODE REPEAT=r", hex dump and mnemonic lines
+37D0  BUF_PUT_DECODED_IF_VALID     ; status bit2 -> shift state 27h; bit0 set -> decoded char cell, else 3 spaces
+37E6  BUF_PUT_HEX_IF_VALID         ; status bit0 set -> hex byte @R1, else 2 spaces
+37F4  BUF_FLAG_IF_AT_MARK          ; A |= 10h if R3:R4 equals the marked position (page 0 60h/61h)
+380E  BUF_MARK_CHAR                ; A = '*' if entry status bit4 set, else ' '
+381A  BUF_PTR_INC_WRAP             ; R3:R4 += 1 with wrap at end of capture buffer (to E800h, or E902h in menu 3)
+3831  BUF_PTR_AT_END               ; A = FFh if R3:R4 equals end pointer (page 0 5Ch/5Dh), else 0
+384D  CAP_MARK_ROW_SELECT             ; A = 1 if 24h.6 clear (error marks shown on pin-2 line), else 0 (?)
+3853  BUF_SAVE_COUNT               ; page XRAM 55h <- R6 (entries in current print line)
+385C  BUF_LOAD_COUNT               ; R6 <- page XRAM 55h
+3865  BUF_END_PTR_ADVANCE          ; end pointer (page 0 5Ch/5Dh) += 3 (one entry)
+387B  PRINT_CAPTURE_BUFFER         ; print captured data buffer: per line "pin 2"/"pin 3" rows with marks, hex and decoded characters
+
+# --- SCC character Tx/Rx with block check (even = FD00+2n, odd = FD00+2n+1) ----------------
+39B7  SCC_EVEN_TX_END_OF_BLOCK     ; at end of message: send BCC (29h)/CRC trailer or FFh pads (6Bh count), reset Tx int; C=1 when block complete
+3A46  SCC_EVEN_TX_PUT_CHAR         ; A & 40h -> even Tx: LRC/BCC accumulate (29h), SOH/STX start, ETX/ETB end, DLE transparency, WR5 Tx-CRC enable, state in 3Fh
+3AC4  SCC_EVEN_TX_SAVE_AND_WRITE   ; 3Fh <- B, then SCC_EVEN_TX_WRITE
+3AC7  SCC_EVEN_TX_WRITE            ; OR forced parity bit 41h (if 22h.0 and 22h.1), write A to even WR8 (FD10h); R6 = char
+3B23  IS_SOH_OR_STX                ; C = 1 if A is 01h or 02h
+3B2F  IS_ETX_OR_ETB                ; C = 1 if A is 03h, or in sync mode (22h.2) ETB 17h (ASCII, 24h.4) / 26h (EBCDIC)
+3B46  SCC_EVEN_RX_GET_CHAR         ; read even RR1/RR8: parity error -> R7 bit4, forced parity check, mask 40h, BCC/CRC check (R7 bit6), sync-loss count (47h, R7=80h); C=1 at block end
+3CD5  SCC_ODD_TX_END_OF_BLOCK      ; odd-channel twin of SCC_EVEN_TX_END_OF_BLOCK (BCC in 28h, state 3Eh, 6Bh pads)
+3D64  SCC_ODD_TX_PUT_CHAR          ; odd-channel twin of SCC_EVEN_TX_PUT_CHAR (BCC 28h, state 3Eh)
+3DE0  SCC_ODD_TX_SAVE_AND_WRITE    ; 3Eh <- B, then SCC_ODD_TX_WRITE
+3DE3  SCC_ODD_TX_WRITE             ; OR forced parity bit 41h (if 22h.0 and 22h.1), write A to odd WR8 (FD11h); R6 = char
+3E3F  SCC_ODD_RX_GET_CHAR          ; odd-channel twin of SCC_EVEN_RX_GET_CHAR (state 3Eh, counter 3Dh)
+
+# --- Number formatting ----------------------------------------------------------------------
+3FCE  FMT_FRACTION_SCI             ; format BCD fraction (page 1 F4h.., R2 bytes) into "d.dddde-NN" at page 2 @R0 (BERT/BLERT 0.0000e-00)
+
+# --- Data mis-decoded as code (and string tables) -------------------------------------------
+DATA  2643  2694  BERT_PATTERN_STRINGS   ; "BERT-", pattern names 63/511/511T/2047/4095/ALT/FOX/FOXT/user, field descriptor 2681h, "user1"
+DATA  27A2  27B7  BERT_TIMEOUT_STRINGS   ; "TIMEOUT = 000 sec" template
+DATA  27DD  27F6  BERT_SIMPLEX_FIELD     ; "SIMPLEX ? N/Y" template and field descriptor 27F1h
+DATA  285B  2893  BERT_LENGTH_STRINGS    ; "-CONT", "-10e", "CONTINUOUS 10e0" template, key table 287Dh (to 2893h)
+DATA  28F4  290A  BERT_RUN_KEY_TABLE     ; key dispatch table of BERT_RUN_DISPLAY_LOOP (11 big-endian words)
+DATA  2BCE  2C91  BERT_RESULT_LABELS     ; "BITS RECD".."NO SYNC", "BERT  0.0000e-00", "BLERT 0.0000e-00"
+DATA  2D59  2D74  XMIT_SOURCE_TABLES     ; dispatch table for XMIT_NEXT_FIELD_BY_SOURCE (3 words + unused RET) and "PATTERN"/" KEY "/"usr"
+DATA  2D7E  2D84  XMIT_SOURCE_FIELD_DESC ; field descriptor for XMIT_EDIT_SOURCE
+DATA  2DB6  2DC2  XMIT_LINELEN_KEY_TABLE ; key dispatch table of XMIT_EDIT_LINE_LENGTH
+DATA  2FF0  300C  XMIT_FLOWCTL_FIELD     ; field descriptor and "FLOW CONTROL? Y/N"
+DATA  303B  3056  XMIT_FLOWUNIT_FIELD    ; field descriptor and "CHARC "/"LINE "/"PAGE"
+DATA  3131  31F2  XMIT_STRINGS           ; "XMIT-P-L000-P000", "USER: ", LINE LENGTH, NEWLINE, PAGE LENGTH, FORM-FEED, # OF PADS, PAD CHARC, # OF PAGES, X-ON/X-OFF templates
+DATA  3263  3279  XMIT_RUN_KEY_TABLE     ; key dispatch table of XMIT_RUN_DISPLAY_LOOP (11 words)
+DATA  338D  33DD  USER_MSG_STRINGS       ; "USER MESSAGES:", "USER-", "-ASCII", "-EBCDIC", "-EBCD", "-BAUDOT", "-USER #", "     REPEAT ="
+DATA  33DD  3421  MNEMO_ASCII            ; 2-char mnemonics for ASCII control codes 00h-20h and 7Fh (NU SH SX ... SP DE)
+DATA  3421  34A3  MNEMO_EBCDIC           ; 2-char mnemonics for EBCDIC codes 00h-40h
+DATA  34A3  34C5  MNEMO_EBCD             ; 2-char mnemonics for EBCD control codes
+DATA  34C5  34D1  MNEMO_BAUDOT           ; Baudot: blank, LF, SP, CR, UC (figures), LC (letters)
+DATA  37C3  37D0  PIN_LABELS             ; "pin 2 " / "pin 3 " row labels for PRINT_CAPTURE_BUFFER

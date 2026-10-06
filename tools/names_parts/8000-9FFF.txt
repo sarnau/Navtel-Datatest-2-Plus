@@ -1,0 +1,201 @@
+# Names for 8000h-9FFFh (eE ROM). Mode numbers: 32h = 3*mode, mode == menu 31h:
+#   0 MONITOR (TD/RD counters), 1 BERT, 2 ECHO, 3 POLL, 4/5/7 unused, 6 INPUT, 8 OUTPUT, 9 XMIT.
+# SCC_VECTOR_TABLE 8240h: 8 blocks of 32 bytes (10 LJMPs per mode + 2 NOPs), block = SCC
+# interrupt source: TXE/TXO (Tx empty, even/odd channel), RXE/RXO (Rx char), EXTE/EXTO
+# (ext/status, RR0), SRXE/SRXO (special Rx, RR1). Default slots B324h/B327h = reset IUS + RETI.
+
+# --- SCC vector table slots (heuristic SUB labels inside SCC_VECTOR_TABLE) ---------------
+82EC  SCCV_EXTO_M4           ; SCC vector slot: odd-ch ext/status, mode 4 (unused) -> default RETI
+82EF  SCCV_EXTO_M5           ; SCC vector slot: odd-ch ext/status, mode 5 (unused) -> default RETI
+82F2  SCCV_EXTO_M6           ; SCC vector slot: odd-ch ext/status, mode 6 INPUT -> default RETI
+82F5  SCCV_EXTO_M7           ; SCC vector slot: odd-ch ext/status, mode 7 -> ext/status handler 5409h
+82F8  SCCV_EXTO_M8           ; SCC vector slot: odd-ch ext/status, mode 8 OUTPUT -> default RETI
+82FB  SCCV_EXTO_M9           ; SCC vector slot: odd-ch ext/status, mode 9 XMIT -> 5409h
+82FE  SCCV_SRXE_M0           ; 2 NOP pad + slot even-ch special Rx (RR1), mode 0 MONITOR -> 73D6h
+8303  SCCV_SRXE_M1           ; SCC vector slot: even-ch special Rx, mode 1 BERT -> 5394h
+8306  SCCV_SRXE_M2           ; SCC vector slot: even-ch special Rx, mode 2 ECHO -> 68FFh
+8309  SCCV_SRXE_M3           ; SCC vector slot: even-ch special Rx, mode 3 POLL -> AF3Ah
+830C  SCCV_SRXE_M4           ; SCC vector slot: even-ch special Rx, mode 4 -> default RETI
+830F  SCCV_SRXE_M5           ; SCC vector slot: even-ch special Rx, mode 5 -> default RETI
+8312  SCCV_SRXE_M6           ; SCC vector slot: even-ch special Rx, mode 6 INPUT -> default RETI
+8315  SCCV_SRXE_M7           ; SCC vector slot: even-ch special Rx, mode 7 -> default RETI
+8318  SCCV_SRXE_M8           ; SCC vector slot: even-ch special Rx, mode 8 OUTPUT -> default RETI
+831B  SCCV_SRXE_M9           ; SCC vector slot: even-ch special Rx, mode 9 XMIT -> 5394h
+831E  SCCV_SRXO_M0           ; 2 NOP pad + slot odd-ch special Rx (RR1), mode 0 MONITOR -> 7544h
+8323  SCCV_SRXO_M1           ; SCC vector slot: odd-ch special Rx, mode 1 BERT -> 55DDh
+8326  SCCV_SRXO_M2           ; SCC vector slot: odd-ch special Rx, mode 2 ECHO -> 6A61h
+8329  SCCV_SRXO_M3           ; SCC vector slot: odd-ch special Rx, mode 3 POLL -> B058h
+832C  SCCV_SRXO_M4           ; SCC vector slot: odd-ch special Rx, mode 4 -> default RETI
+832F  SCCV_SRXO_M5           ; SCC vector slot: odd-ch special Rx, mode 5 -> default RETI
+8332  SCCV_SRXO_M6           ; SCC vector slot: odd-ch special Rx, mode 6 INPUT -> default RETI
+8335  SCCV_SRXO_M7           ; SCC vector slot: odd-ch special Rx, mode 7 -> default RETI
+8338  SCCV_SRXO_M8           ; SCC vector slot: odd-ch special Rx, mode 8 OUTPUT -> default RETI
+833B  SCCV_SRXO_M9           ; SCC vector slot: odd-ch special Rx, mode 9 XMIT -> 55DDh
+
+# --- per-mode LJMP tables (index = 32h) ---------------------------------------------------
+833E  MODE_TX_NEXT_JTBL      ; per-mode hook used by SCC Tx handlers via 6593h (get next Tx char/action; mode 9 -> 4FC4h) (?)
+835D  MODE_PRESCC_JTBL       ; run start, before SCC programming (jumped from 1459h); slot mode 0 MONITOR -> 75B3h
+8360  MODE_PRESCC_M1         ; run-start pre-SCC slot, mode 1 BERT -> B4B1h
+8363  MODE_PRESCC_M2         ; run-start pre-SCC slot, mode 2 ECHO -> 678Ch
+8366  MODE_PRESCC_M3         ; run-start pre-SCC slot, mode 3 POLL -> 4AF1h
+8369  MODE_PRESCC_M4         ; run-start pre-SCC slot, mode 4 -> straight to SCC init 145Dh
+836C  MODE_PRESCC_M5         ; run-start pre-SCC slot, mode 5 -> SCC init 145Dh
+836F  MODE_PRESCC_M6         ; run-start pre-SCC slot, mode 6 INPUT -> SCC init 145Dh
+8372  MODE_PRESCC_M7         ; run-start pre-SCC slot, mode 7 -> SCC init 145Dh
+8375  MODE_PRESCC_M8         ; run-start pre-SCC slot, mode 8 OUTPUT -> SCC init 145Dh
+8378  MODE_PRESCC_M9         ; run-start pre-SCC slot, mode 9 XMIT -> 4D08h
+837E  MODE_RUN_START_JTBL    ; per-mode run start after SCC init (from 14D0h): INPUT -> 93E6h, OUTPUT -> 960Ah
+
+# --- per-menu word tables (index = 31h, used with JUMP_TABLE_DISPATCH) ---------------------
+DATA  839F  83B3  RUNKEY_UP_TBL     ; per-menu handler of the UP key while a test runs (run key 7)
+DATA  83B3  83C7  RUNKEY_DOWN_TBL     ; per-menu handler of the DOWN key while a test runs (run key 6)
+DATA  83C7  83DB  RUNKEY_LEFT_TBL     ; per-menu handler of the LEFT key while a test runs (run key 9)
+DATA  83DB  83EF  RUNKEY_RIGHT_TBL    ; per-menu handler of the RIGHT key while a test runs (run key 10)
+DATA  83EF  8403  RUN_STOPPED_TBL ; per-menu continuation after a run is stopped (911Dh)
+DATA  8403  8417  RUN_STOP_TBL    ; per-menu stop handler while running (90DAh)
+DATA  8417  842B  RUN_PREPARE_TBL ; per-menu run preparation called by RUN key handler (8FCFh)
+DATA  842B  843F  RUN_UPDATE_TBL  ; per-menu periodic display update while running (task 10, 9167h)
+DATA  843F  8453  MENU_ENTER_TBL  ; per-menu entry (menu key / 4324h): 6=INPUT 92B6h, 8=OUTPUT 9177h
+DATA  8453  8467  MENU_REFRESH_TBL ; per-menu redisplay used by MENU_REDISPATCH
+DATA  8467  847B  MENU_INIT_TBL   ; per-menu init / build display lines (MENU_INIT_CURRENT)
+DATA  847B  848F  PRINT_SETUP_TBL ; per-menu "print setup" routine (OUTPUT PRINT)
+DATA  848F  84A3  PRINT_RESULT_TBL ; per-menu "print results" routine (OUTPUT PRINT)
+DATA  84A4  84C4  TASK_ENTRY_TBL  ; 16 task entry addresses (cooperative scheduler, index = task 30h)
+
+# --- init, cooperative task scheduler ----------------------------------------------------
+# 16 tasks: 0 tick 88E0, 1 B8D7, 2 DTR delay 8A75, 3 6617, 7 beeper 89B2, 8 key loop 8BA2,
+# 9 AA40, 10 run update 9124, 11 45D4, 12 key repeat 8A1A, 13 AA54, 15 6EC7 (4-6,14 idle).
+# Ready flags 2Eh/2Fh, resume addresses page 1 62h+2n, timers page 1 81h+n (1 ms) / 91h+n (128 ms).
+8578  WARM_INIT_RAM          ; clear iRAM 21h-63h, set AA55 signature, clear work areas, reload task table (or resume saved run)
+8605  RESUME_SAVED_IRAM      ; copy saved state page 3 98h.. back to iRAM 34h.. (30h bytes) and 20h.. (0Dh bytes)
+8623  INIT_BUF_POINTERS      ; page 1 56h-5Bh = 00E8h,30E8h,30E8h (buffer pointer defaults) (?)
+86B3  SCHED_SET_INDEX_LOOP   ; part of SCHEDULER: store round-robin index (page 1 91h) and re-poll
+870B  TASK_SLEEP_MS          ; current task sleeps A ticks of 1 ms (page 1 81h+task), resumes after the call
+8715  TASK_SUSPEND           ; save caller as resume address of current task and return to the scheduler
+8725  TASK_SLEEP_128MS       ; current task sleeps A x 128 ms (page 1 91h+task), resumes after the call
+872D  TASK_YIELD             ; set own ready flag and suspend: resume on the next scheduler round
+8737  TASK_RESTART           ; set own ready flag and exit: task restarts from its entry
+873F  TASK_SET_READY         ; set ready flag of task A (0-7 -> 2Eh, 8-15 -> 2Fh)
+88E0  TASK_TICK              ; task 0 (1 ms tick from timer 0): decrement task timers, slow set every 128 ticks
+88FD  TASK_TIMERS_DECREMENT  ; decrement 15 timers @R0 (page 1); set ready flag of each task whose timer hits 0
+89B2  TASK_BEEPER            ; task 7: play queued beep requests (page 1 A6h) by toggling latch FB00h bit 7
+8A1A  TASK_KEY_REPEAT        ; task 12: auto-repeat of held cursor keys (codes 89h/88h/83h -> push 1/3/5)
+8A75  TASK_DTR_DELAY         ; task 2: wait page 3 67h/68h delay, then set DTR (WR5 bit 7) on the odd SCC channel (?)
+
+# --- timer 0 ISR line-edge state machine (2Ah nibble = byte offset into JTBL_8797) ---------
+87A9  T0ISR_ST_IDLE          ; state 0: detect edge on P3.4 (T0) / P3.5 (T1), choose next state
+8805  T0ISR_ST_T1_LOW        ; state 6: wait while T1 low / time pulse (24-bit count 34h-36h)
+8812  T0ISR_ST_T1_HIGH       ; state 3: wait while T1 high / time pulse
+881F  T0ISR_ST_T0_LOW        ; state 0Ch: wait while T0 low / time pulse
+882C  T0ISR_ST_T0_HIGH       ; state 9: wait while T0 high / time pulse
+
+# --- keyboard / beeper -------------------------------------------------------------------
+88C7  KBD_PUSH_CODE          ; push raw key code A into key queue (page 2 B7h, max 4) and wake key task
+8993  BEEP_REQUEST           ; queue beep pattern A (page 1 A6h, max 8) and wake beeper task 7
+8BA2  KBD_KEY_TASK           ; task 8 key loop: get key, dispatch on edit mode page 2 B0h (TBL_8BD1)
+8BDD  KEY_MODE0_MENU         ; edit mode 0: menu keys, menu+85h+83h = load defaults, menu+85h+menu = copy setup
+8C7A  KEY_IS_MENU_KEY        ; C=1 if key code has bits 7 and 6 set (menu key); strips them
+8C86  KEY_MODE1_SELECT       ; edit mode 1 (choice field): translate key and resume field caller
+8C9C  KEY_RESUME_FIELD       ; resume the waiting field/menu continuation (page 2 B2h/B3h) with code A
+8CA9  KBD_GET_KEY            ; pop key from queue (C=1 if none), key click, key history B4h-B6h, R1=raw code
+8CEB  KEY_MODE2_DECIMAL      ; edit mode 2: decimal digit entry into field at cursor
+8D06  KEY_DEC_CURSOR_RIGHT   ; decimal field: move cursor right
+8D1B  KEY_DEC_CURSOR_LEFT    ; decimal field: move cursor left (code 4 at start)
+8D3B  KEY_DEC_CLEAR          ; decimal field: fill with '0'
+8D53  FIELD_FILL_BACKWARD    ; move to field end, then fill backwards with char B up to field start
+8D94  KEY_MODE3_HEX          ; edit mode 3: hex digit entry (skips '-' separators)
+8DA7  KEY_HEX_CURSOR_RIGHT   ; hex field: move cursor right over '-' separators
+8DD4  KEY_HEX_CURSOR_LEFT    ; hex field: move cursor left over '-' separators
+8E0E  KEY_HEX_CLEAR          ; hex field: fill with spaces, return code 6
+8E32  KEY_MODE4_RUN          ; edit mode 4 (test running): translate key via 8E3Ah into run-key code
+8E5A  KEY_MODE5_RAW          ; edit mode 5: pass raw key code to continuation
+8E5E  KEY_INVALID_BEEP       ; invalid key: beep (4) and back to the key loop
+8E66  KEY_SEND_CODE_87       ; menu-mode key -> continuation code 87h
+9123  KEY_NOP                ; menu-mode key 7: no action (RET)
+
+# --- RUN / STOP ---------------------------------------------------------------------------
+8EF0  RUN_KEY_START          ; RUN key: validate line setup (CRC/parity/speed errors), prepare menu, start the test
+901F  RUN_WAIT_KEY           ; test running: edit mode 4, wait for a key, dispatch TBL_90B4
+903D  RUN_KEY_TOGGLE_HOLD    ; HOLD (F) key while running: toggle display hold (page 2 F9h)
+90CA  RUN_STOP               ; stop key: end the test, restore menu from page 1 61h, per-menu stop handler
+90E0  RUN_STOP_FINISH        ; finish stop: idle state, LCD cursor, per-menu stopped handler (TBL_83EF)
+9124  TASK_RUN_UPDATE        ; task 10: timed-run end (push stop key) or periodic per-menu display update
+
+# --- OUTPUT- menu (menu 8): SEND / PROG / PRINT, SETUPS-ALL, SETUPS/RESULTS ---------------
+9177  MENU_OUTPUT            ; OUTPUT- menu entry
+9185  OUTPUT_FIELD_TYPE      ; field SEND / PROG / PRINT (page 2 8Ch low nibble)
+91D3  OUTPUT_FIELD_SETUPS    ; field SETUPS- / ALL (page 2 8Eh)
+921C  OUTPUT_FIELD_WHAT      ; field SETUPS / RESULTS (page 2 8Fh)
+DATA  9244  925B  OUTPUT_WHAT_FIELD ; field descriptor + "SETUPS-"/"RESULTS" texts
+925B  OUTPUT_MENU_SHOW       ; build line 1 "OUTPUT-SEND -SETUPS-..." from 8Ch/8Eh/8Fh
+92B6  MENU_INPUT             ; INPUT- menu entry
+92C3  INPUT_FIELD_TYPE       ; field RECEIVE / LOAD (page 2 6Ch)
+92F1  INPUT_MENU_SHOW        ; build line 1 "INPUT-RECEIVE " / "INPUT-LOAD"
+DATA  9317  933E  INPUT_MENU_DATA ; key jump table, "INPUT-", "RECEIVE"/"LOAD" texts, field descriptor
+933E  OUTPUT_PROG            ; PROG: send all data RAM pages, read them back and compare (write-protect strap check)
+93DA  IO_RAM_RANGE_INIT      ; R0=0, R2=page 1, R3 = 7 or 31 pages (RXD pin) for RAM image transfer
+93E6  INPUT_RUN_START        ; INPUT mode start: select port, set latch/LEDs, enable Rx, receive RAM image
+941A  IO_SELECT_PORT         ; port select from page 2 FAh bit 0 into 24h.6 (old value to 24h.4)
+9428  INPUT_LOAD_RAM_IMAGE      ; receive RAM image into data RAM, then cold-restart or report error
+945F  INPUT_DATA_ERROR       ; show "INPUT  DATA  ERR" and return to the INPUT menu
+948D  INPUT_FATAL_ERROR      ; reinit data RAM and show "INPUT FATAL ERR"
+94BF  INPUT_COMPLETED        ; show "COMPLETED", beep, wait, restart via MAIN_INIT
+94E8  BEEP_PULSE             ; latch FB00h bit 7 low for about 86 ms (beeper)
+94FD  DELAY_LONG_TX_RESET    ; wait 256 x DELAY, then SCCO_TX_ENABLE_RTS
+9506  SCCO_TX_ENABLE_RTS     ; odd channel WR5 = 60h, then 6Ah (8 bits, Tx enable, RTS on)
+9516  RX_WAIT_CHAR           ; wait for an Rx char on the selected channel, show RECV HOLD CD/RTS; C=1 on STOP key
+9578  KBD_CHECK_STOP         ; C=1 if the STOP key (code 82h) was pressed
+9584  IO_RESTORE_INPUT_REC   ; restore setup record of menu 6 (page 2 60h-6Fh) from page 0 F0h
+9592  IO_RESTORE_OUTPUT_REC  ; restore setup record of menu 8 (page 2 80h-8Fh) from page 3 F0h
+959A  IO_RUN_PREPARE         ; INPUT/OUTPUT run prep: save setup records, force transfer line setup, show RUNNING
+DATA  95D2  95DB  IO_DEFAULT_LINE_SETUP ; 9-byte default line setup used for data transfer
+960A  OUTPUT_RUN_START       ; OUTPUT mode start: select port, line control, dispatch SEND/PROG/PRINT (TBL_9651)
+9674  SCCO_RX_ENABLE_DTR_ON  ; odd channel: WR3 Rx enable, WR5 DTR on (shadows page 3 5Dh/5Eh)
+9688  OUTPUT_PRINT           ; PRINT: print setups and/or results of one or all menus
+96BC  OUTPUT_COMPLETED       ; show "COMPLETED", beep, back to OUTPUT menu
+9718  DISPBUF2_LOAD_CODE16   ; copy 16 bytes from code @DPTR into LCD line-2 buffer
+9723  DISPBUF1_LOAD_CODE16   ; copy 16 bytes from code @DPTR into LCD line-1 buffer
+9860  PRINT_CTS_ADJUST       ; if page 2 A8h = FFh invert CTS bit B.5 (flow-control option) (?)
+
+# --- line setup screens (selected by digit keys in menu mode, TBL_8E90) -------------------
+9869  SETUP_DUPLEX           ; FULL / HALF / MULTI (setup byte 0 low nibble)
+DATA  9896  98C0  DUPLEX_FIELD_DATA ; key table, "FULL/HALF/MULTI" texts, field descriptors
+98C0  SETUP_DTE_DCE          ; DTE / DCE (setup byte 0 high nibble)
+DATA  98E9  98FD  DTE_DCE_FIELD_DATA ; "DTE"/"DCE" texts and field descriptor
+98FD  SPEED_SHOW             ; build "TX SPEED = nnnnn" / "RX SPEED = nnnnn" lines from setup words
+991B  SETUP_SPEED            ; TX SPEED / RX SPEED entry screen
+993B  SPEED_TX_ACCEPT        ; store speeds and redisplay TX field
+9940  SPEED_STORE_RUN        ; store speeds and RUN
+9946  SPEED_EDIT_RX          ; store, copy TX speed to RX field, edit RX SPEED
+9973  SPEED_STORE_EXIT       ; store speeds and return to menu
+9979  SPEED_RX_ACCEPT        ; store speeds and re-edit RX field
+997E  SPEED_STORE            ; parse TX/RX speed strings into setup words (byte 5..)
+998C  SPEED_VALIDATE         ; C=1 if speed string @DPTR invalid (> 64999 or 1..29)
+DATA  99B2  99F4  SPEED_FIELD_DATA ; key tables, "TX SPEED = "/"RX SPEED = " texts
+99F4  RTSCTS_SHOW            ; build "RTS/CTS = nnn mS" (setup bytes 9-10)
+9A0E  SETUP_RTSCTS_DELAY     ; RTS/CTS delay entry screen
+9A37  RTSCTS_STORE           ; parse RTS/CTS delay into setup bytes 9-10
+DATA  9A44  9A58  RTSCTS_TEXT ; "RTS/CTS = ... mS" text
+9A58  SETUP_CLOCK            ; INT / EXT clock (setup byte 2 bit 4)
+9A94  SETUP_CODE             ; HEX / ASCII / EBCDIC / EBCD / BAUDOT / usr n (setup byte 0Bh)
+9B06  FIELD_CHOICE_HEXDIGIT  ; choice field with optional "usr" + hex digit selector (page 2 FAh/FBh)
+9C33  SETUP_PROTOCOL         ; ASYN / SYNC / BOP (setup byte 2 bits 0-1), next field by protocol
+DATA  9C4F  9C73  PROTO_FIELD_DATA ; key table, "ASYN/SYNC/BOP" texts, field descriptor
+9C78  SETUP_BOP_CODING       ; BOP: NRZ / NRZI (setup byte 2 bit 3)
+DATA  9CA8  9CC1  BOP_FIELD_DATA ; "BOP:"/"NRZ"/"NRZI" texts and field descriptor
+9CC1  SETUP_SYNC_BCC         ; SYNC BCC= OFF / LRC / CRC (setup byte 2 bits 2,5)
+9D18  OUTSYNC_COUNT_SHOW     ; build "# OF OUTSYNC = n" line
+9D2A  SETUP_OUTSYNC_COUNT    ; # OF OUTSYNC entry (setup byte 0Ch high nibble)
+9D5E  OUTSYNC_COUNT_STORE    ; store # of outsync digit into setup byte 0Ch
+9D86  OUTSYNC_CHAR_SHOW      ; build "OUTSYNC = hh" line (setup byte 0Dh)
+9D97  SETUP_OUTSYNC_CHAR     ; OUTSYNC character entry (hex)
+9DD1  SETUP_ASYNC_BCC        ; ASYNC BCC= OFF / LRC
+9E1A  SETUP_STOP_BITS        ; STOP BIT = 1 / 1.5 / 2 (setup byte 2 bits 6-7)
+9E64  SETUP_GET_C_HI         ; A = setup byte 0Ch >> 4 (R1 -> byte)
+9E70  SETUP_GET_D            ; A = setup byte 0Dh (R1 -> byte)
+9E79  SYNC_CHARS_SHOW        ; build "SYNC CHARS=hh-hh" (setup bytes 3-4, 2nd char if byte 1 bit 3)
+9EA1  SETUP_SYNC_CHARS       ; SYNC CHARS entry (one or two hex chars)
+9EFD  SYNC_CHARS_STORE       ; store sync chars and 2-char flag into the setup record
+9F37  SETUP_LEVEL            ; LEVEL = 8 / 7 / 6 / 5 bits (setup byte 1 bits 0-1)
+9F7C  SETUP_PARITY           ; PARITY ODD / EVEN / MARK / SPACE / NONE (setup byte 1 high nibble)
+9FE8  PARITY_STORE           ; store parity selection (page 2 FAh) into setup byte 1 high nibble

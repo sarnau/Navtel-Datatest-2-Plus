@@ -1,0 +1,1035 @@
+# Comments for 2000h-3FFFh (Datatest-II Plus V18.e)
+# Flags used throughout (see 15CAh BERT_SETUP_NORMALIZE): 22h.2 sync/BOP protocol, 23h.6 BOP,
+# 20h.4 block check on, 24h.7 software LRC/BCC (else SCC CRC), 23h.0 PRBS family pattern,
+# 23h.1 LFSR pattern, 25h.6 user-message source, 21h.4 test finished, 22h.0/22h.1 forced parity.
+# SCC shadows page 3: even 4Dh WR4, 50h WR3, 51h WR5, 52h WR6, 54h WR10; odd 5Ah WR4, 5Dh WR3,
+# 5Eh WR5, 5Fh WR6, 61h WR10. Tx state byte: 3Fh (even) / 3Eh (odd), BCC acc 29h / 28h.
+
+@2075
+| Not a real entry: this is the middle of ISR_SCC_TX_EVEN_BERT (1E32h), reached by falling
+| through from the bit-count decrement at 2073h (the "xref" from A402h is table data).
+| The code from here to 2216h is the even-channel (ch B) half of the BERT transmit ISR:
+| end-of-block handling (length countdown 55h-57h, trailer via SCC_EVEN_TX_END_OF_BLOCK,
+| CRC/LRC trailer, pads) and the reload of the per-block counters 50h/51h for the next block,
+| then a jump back into the character generator (1E4Dh/1E7Dh/21A3h) or to the common exit
+| 1FC4h (WR0 = 38h reset highest IUS, restore registers, RETI).
+=2075 sync, not BOP, PRBS -> continue generator at 1E4F
+=2081 test finished (21h.4)?
+=2084 WR10 shadow: clear bit2 (abort/flag on underrun)
+=208A -> even WR10
+=208E not counting / not PRBS / 23h.2 -> trailer path 1FE0
+=209A block check off -> start next block
+=20A0 A = Tx state 3Fh
+=20A2 async: 2146
+=20A8 software LRC (24h.7)?
+=20AB trailer already started (bit5)?
+=20AE state: trailer started, clear bit2
+=20B6 send LRC byte 29h, reset accumulator
+=20C1 LRC sent once (23h.5) -> next block
+=20C7 send SYN char (39h) after LRC
+=20D4 CRC trailer: second pass?
+=20D7 first pass: mark trailer started
+=20DF WR0 28h: reset Tx int pending
+=20E5 WR10 shadow bit2 clear -> CRC on underrun (?)
+=20EF WR4 shadow: parity enabled?
+=20F8 odd parity: bit7 = ~P (SYN char 39h)
+=2102 even parity: bit7 = P
+=210B no parity: OR forced mark bit 41h if set
+=2115 load WR6 (sync char) with the idle SYN
+=211C second pass: WR0 C0h reset Tx underrun/EOM latch
+=2122 WR10 bit2 set again
+=212C restore WR6 sync char from shadow 52h
+=2133 A=80h (reset Tx CRC cmd), DPTR=WR0 (unused?)
+=2138 not BOP: 2158
+=213E BOP + not PRBS: capture CEh marker char
+=2146 async: send BCC byte 29h once
+=2158 sync CRC: WR5 shadow clear bit0 (Tx CRC enable off)
+=2162 capture the SYN char 39h
+=2167 next block: if finished clear 23h.2
+=216C page 3, clear end-of-block 20h.3, state 3Fh=04h
+=2174 user-message source (25h.6)
+=2177 50h:51h = block length from 6Eh/6Fh
+=2185 LFSR pattern: 16-bit count from 6Eh/6Fh
+=2196 buffer pattern: 50h = length 6Eh, 51h = start 6Dh
+=21A3 user-message source: 16-bit count 50h:51h
+=21AA count exhausted -> end of block
+=21B5 sync, not BOP, between repeats (23h.4)?
+=21BE insert two SYN chars (3Ah, then 39h)
+=21D1 fetch next user-message byte (descriptor B8h)
+=21D6 not message end -> send it
+=21D9 message end: reload descriptor of msg BDh
+=21E5 23h.4: insert SYN SYN before next repeat
+=21E7 R6 = char to send
+=21EB error inject request (21h.7) and allowed?
+=21F1 enough chars left before block end?
+=21FE never corrupt SYN/SYN2/ETX
+=2210 -> 1F88: flip bit 4 = injected bit error
+=2214 -> 1FA4: write char
+
+@2217
+| Odd-channel (ch A) Tx-buffer-empty interrupt handler for mode 1 (BERT), from vector 8263h
+| or via the mode handler at 5FB9h. It is the mirror image of ISR_SCC_TX_EVEN_BERT (1E32h).
+| Per interrupt it produces the next character of the test pattern:
+|  - 23h.1 set: LFSR PRBS. The shift register is 28h (low) / 29h (high); each bit step
+|    shifts both right, ANDs with the tap masks 4Ch/4Fh, takes the parity of the XOR and
+|    feeds it into 28h.7. 5/6/7/8 bits are clocked per char (20h.5/20h.6/20h.7 select).
+|  - 23h.0 set, 23h.1 clear: ALT pattern, 4Ch complemented every char (55h/AAh style).
+|  - 25h.6 set: user message bytes via USER_MSG_NEXT_BYTE (descriptor page 1 B8h).
+|  - otherwise: bytes from page 3 @51h (fixed pattern buffer), count 50h.
+| 50h/51h count the characters of the current block; at 0 the end-of-block flag 20h.3 is set
+| and the next interrupt runs the trailer path (23BCh): length countdown 55h-57h (sets 21h.4
+| when the 10eN bit length is reached), BCC/CRC trailer and pads (SCC_ODD_TX_END_OF_BLOCK),
+| then reload of the block counters (2551h).
+| An error-inject request (21h.7) flips bit 4 of one data char (not SYN/ETX, not in the last
+| 4-5 chars of a block). The char goes out through SCC_ODD_TX_PUT_CHAR (block check on) or
+| directly to WR8 (FD11h), and is copied to the capture buffer (CAP_STORE_ODD_CH).
+| Exit 23A9h: WR0 = 38h (reset highest IUS), restore P1/B/DPTR/A/PSW, RETI.
+=2217 24h.6 clear: this channel not transmitting -> exit
+=221D page 3 (SCC shadows, counters)
+=2220 stop requested (22h.7)?
+=2223 WR0 28h: reset Tx int pending, exit
+=222C end of block reached -> trailer path
+=2232 count one char of the block
+=2234 pattern type dispatch
+=2237 not PRBS family -> 224E
+=223A ALT: last char of block?
+=2240 A = ALT byte 4Ch
+=2248 complement for next char
+=224E user-message source -> 2588
+=2254 buffer pattern: last char?
+=225A next byte from page 3 @51h
+=2262 LFSR: 16-bit count 50h:51h, 0 -> end of block
+=2275 bit step 1: shift 28h/29h, taps 4Ch/4Fh
+=2285 parity of tapped bits -> feedback into 28h.7
+=2289 bit step 2
+=229D bit step 3
+=22B1 bit step 4
+=22C5 bit step 5
+=22D9 A = register; 5-bit chars?
+=22DE 5 bits: right-justify char
+=22E6 bit step 6
+=22FA 6-bit chars?
+=2304 bit step 7
+=2318 7-bit chars?
+=2320 bit step 8
+=2334 LFSR char ready: error inject requested?
+=2338 chars left in block = 6Eh:6Fh - 50h:51h ...
+=2349 too close to block end -> no inject
+=234F non-LFSR char: error inject requested?
+=2353 6Eh - 4 >= 50h ?
+=235E never corrupt SYN (39h/3Ah) or ETX
+=236D inject: block check on?
+=2376 LRC: clear BCC acc 28h (?)
+=237B CRC: WR0 80h reset Tx CRC generator (?)
+=2381 flip bit 4 = one bit error, clear request
+=2389 write char: block check (not BOP) -> PUT_CHAR
+=2394 mask to char length (40h)
+=2396 forced parity: OR bit 41h
+=239E -> odd WR8 data
+=23A2 PRBS: no capture
+=23A6 capture the sent char
+=23A9 common exit: WR0 38h reset highest IUS
+=23BC end of block: length counting (25h.7)?
+=23BF trailer wanted (24h.2)?
+=23C5 BOP: 23F7
+=23C8 WR6 = FFh (idle pattern)
+=23CE send BCC/CRC trailer / pads
+=23D1 C=1: block done
+=23D3 last pad (6Bh = 1)?
+=23D9 WR15 = 0: no ext/status interrupts
+=23DE WR5 shadow: clear bit1 (RTS off)
+=23E8 page3 7Bh <- 33h, 7Ah = old-new (?)
+=23F7 BOP trailer
+=23FF capture CEh marker char (BOP)
+=2406 block done: test still running?
+=2409 no: stop ch.A transmitter
+=240E finished: wait until Tx drained
+=2411 sync: wait RR0.2 (Tx buffer empty)
+=2418 BOP: wait 2*39h ms for the frame end
+=242A async: wait RR1.0 (all sent)
+=2431 stop SCC, 22h.6 = line stopped
+=2439 length counting enabled path
+=243F trailer already in progress?
+=2444 continuous (21h.0): no countdown
+=2447 decrement 24-bit bit/block counter 55h-57h
+=2458 count expired: test finished (21h.4)
+=245A sync PRBS -> keep running (2234)
+=2466 finished: WR10 shadow 61h clear bit2
+=2473 trailer needed -> 23C5
+=247F block check off -> next block
+=2485 A = Tx state 3Eh
+=248D software LRC?
+=2490 trailer started?
+=2493 mark trailer started
+=249B send LRC byte 28h
+=24A6 LRC + SYN done -> next block
+=24AC send SYN after LRC
+=24B9 CRC trailer, second pass?
+=24C4 WR0 28h reset Tx int pending
+=24CA WR10 bit2 clear (CRC on underrun) (?)
+=24D4 WR4 shadow 5Ah: parity on?
+=24DD odd parity on SYN
+=24E7 even parity on SYN
+=24F0 no parity: forced mark bit
+=24FA WR6 = idle SYN char
+=2501 WR0 C0h: reset Tx underrun/EOM latch
+=2507 WR10 bit2 set
+=2511 restore WR6 from shadow 5Fh
+=251D not BOP -> 253D
+=2523 BOP: capture CEh marker
+=252B async: send BCC once
+=253D WR5 shadow: Tx CRC enable off
+=2547 capture SYN char
+=254C start next block
+=2551 page 3, clear 20h.3, state 3Eh = 04h
+=2559 user-message source
+=256A LFSR: count from 6Eh/6Fh
+=257B buffer pattern: length 6Eh, start 6Dh
+=2588 user-message source: count 50h:51h
+=259A SYN SYN insertion between repeats
+=25B6 next message byte (descriptor B8h)
+=25BE end: reload descriptor for msg BDh
+=25CC error inject handling as above
+=25F5 -> inject bit error
+
+@25FC
+| Entry of the BERT setup menu (mode/menu 1). MENU_GOTO shows the menu and resumes here with
+| the key: 86h jumps to the SIMPLEX field, 87h starts with the pattern field, others beep.
+| Pattern field (260Eh): FIELD_CHOICE_HEXDIGIT on the option list at 2681h edits the pattern
+| (63/511/511T/2047/4095/ALT/FOX/FOXT/user, xram 1Eh low nibble) and the user message number
+| (high nibble). Results come back in FAh/FBh and are packed into 1Eh. The key in R1 then
+| dispatches through TBL_2639: RUN, redo, back to menu, next field (test length).
+=25FE show menu 1, A = key on return
+=2601 86h: jump to SIMPLEX field
+=2607 87h: pattern field
+=260E header line "BERT-<pattern>-..."
+=2611 C8h = FEh: hide cursor field (?)
+=2617 A = current pattern/user nibbles
+=261B option list for the choice editor
+=2621 FAh = pattern, FBh = user msg digit
+=262E store packed byte back to 1Eh
+=2632 dispatch on exit key R1
+
+@2697
+| Test-length field. Line 2 shows "CONTINUOUS" or "10e" + digit; xram 1Ch low nibble holds
+| bit3 = 10eN mode and bits0-2 = exponent N. Working copy in FAh.
+| In CONTINUOUS mode it only waits for a key (YIELD_TO_KEY_LOOP, edit mode 1) and dispatches
+| via table 287Dh. In 10eN mode INPUT_FIELD_MODE2 edits the digit at ECh (cursor 4Eh); digit
+| '8'/'9' beeps (> 7), otherwise N is stored and the key in B selects: 0 = redo, 5 = RUN,
+| 2 = next field (timeout), 1 = back (pattern), other = switch back to CONTINUOUS.
+=269A CEh-1: shorten displayed field (?)
+=26A0 A = 1Ch length nibble
+=26A6 FAh = working value
+=26AA line 2 template "CONTINUOUS 10e0"
+=26B2 cursor state 51h
+=26BC digit '0'+N at ECh
+=26C8 bit3 clear: CONTINUOUS display
+=26CB edit exponent digit
+=26D5 digit > '7' -> invalid key beep
+=26DF FAh = 08h | N (10e mode)
+=26E7 key 0: store, re-enter this field
+=26E9 key 5: store, RUN
+=26EE key 2: store, TIMEOUT field
+=26F4 key 1 (<2): store, pattern field
+=26F6 other: switch to CONTINUOUS
+=26FE CONTINUOUS: hide line-2 cursor field
+=2704 edit mode 1 (choice keys)
+=270A wait for key (continuation)
+=270D dispatch key via table 287Dh
+
+@2713
+| Key handler from table 287Dh (CONTINUOUS display): set bit 3 of the working value FAh
+| (switch to 10eN mode) and redisplay the test-length field at 26A6h.
+=2717 bit3 = 10eN mode
+
+@2733
+| Merge the edited low nibble from FAh into xram 1Ch (high nibble preserved).
+| In: page 2 FAh = new length nibble. Out: 1Ch updated. Clobbers A, B, DPTR.
+
+@2743
+| TIMEOUT field: shows "TIMEOUT = nnn sec" (BERT_FMT_TIMEOUT), edits the 3 digits at E7h
+| with INPUT_FIELD_MODE2 (cursor 4Ah), parses them with PARSE_DECIMAL into FAh/FBh.
+| Values > 255 (high byte nonzero) beep; otherwise 1Fh = value and the key dispatches through
+| TBL_2796 (redo, back to length, SIMPLEX, key loop, RUN).
+=2743 header line 1
+=2746 line 2 "TIMEOUT = nnn sec"
+=2749 edit field at E7h, cursor 4Ah
+=2751 R7 = exit key
+=2752 parse decimal -> FAh:FBh
+=2759 > 255 -> invalid
+=2762 1Fh = timeout seconds
+=2768 dispatch on key
+
+@276F
+| Build line 2 "TIMEOUT = nnn sec": copy the template 27A2h to DBh, convert the timeout byte
+| (xram 1Fh, as word 00:nn in FAh/FBh) to 5 digits at E5h with WORD_XRAM_TO_DEC5, then
+| overwrite the first two digits position E5h with ' ' and E6h with FFh (skip mark) so that
+| only 3 digits remain visible. Out: page 2 DBh.. line buffer, FAh/FBh scratch.
+=276F template "TIMEOUT = 000 sec"
+=2777 FBh = timeout, FAh = 0
+=2784 5 digits at E5h..E9h
+=278B blank + skip mark: show only 3 digits
+
+@27B7
+| SIMPLEX ? N/Y field: FIELD_EDIT_HANDLER with descriptor 27F1h on bit 0 of xram ADh, writes
+| the choice back and dispatches the exit key through TBL_27D3 (RUN, beep, redo, back to
+| TIMEOUT, return to mode screen 431Dh). Simplex = only one direction is tested (?).
+=27B7 A = current SIMPLEX bit
+=27C0 continuation after field accepted, A = choice
+=27C4 store bit 0 of ADh
+=27CC dispatch on exit key R1
+
+@27F6
+| Menu 1 init / header: line 1 = "BERT-" + 6-char pattern name (table 264Ah, 6 bytes each)
+| or "user" + hex digit (user message number) for pattern 8, then "-CONT" or "-10e" + N from
+| 1Ch, end mark 0Fh; cursor state C1h = 1Dh. Out: page 2 C2h.. line-1 buffer.
+=27F6 "BERT-" at C2h
+=27FE A = 1Eh (pattern / user nibbles)
+=2806 pattern 8 = user message
+=2809 "user" + hex digit at CDh
+=281E 6-char name, index * 6
+=2832 test length nibble 1Ch
+=2838 bit3 clear: "-CONT"
+=2843 "-10e" + exponent digit
+=2851 end mark, cursor state 1Dh
+
+@2893
+| BERT start check (TBL_8417[1], called by the RUN handler before the test starts).
+| Rejects FOX (pattern 6) when setup byte 0Bh low nibble = 5 (error message 0Fh), and a user
+| pattern whose message is empty (SHOW_HEX_DIGIT_ERROR with the message number).
+| Then initialises the 50 ms timebase: page 3 6Ch = 20 ticks (1 s), Timer 1 low priority,
+| reload 16CCh, ET1 enabled.
+=2899 FOX?
+=289C setup 0Bh low = 5: FOX not allowed (?)
+=28A7 user pattern?
+=28AA R7 = user message number
+=28AF length = 0 -> error
+=28B9 page 3: 6Ch = 20 x 50 ms
+=28C1 T1 low priority, reload 16CCh
+=28CB enable Timer-1 interrupt
+
+@28CE
+| Previous results page: xram ACh - 1, wrap from 0 to 9. Expects P1 = page 2.
+=28D3 underflow -> 9
+
+@28DA
+| Next results page: xram ACh + 1, wrap from 10 to 0. Shares the store at 28D8h.
+=28DF 10 -> 0
+
+@28E5
+| Empty hook for mode 1 in the per-mode table at 83DBh (key index 10 handler). Just RET.
+
+@28E6
+| Run-time display loop of BERT (TBL_83EF[1]). Shows result page ACh, then yields to the
+| key loop; when a key arrives it resumes here with the key index in A (bit 7 cleared) and
+| dispatches through BERT_RUN_KEY_TABLE (28F4h): 3 = clear results, 5 = refresh,
+| 6 = previous page, 7 = next page, 8/9 = scroll the capture view, 10 = RUN/stop (8EF0h),
+| others beep. All key handlers jump back here.
+=28E9 continuation: A = key index
+=28EC strip bit7 (repeat flag)
+
+@290A
+| Key: clear all BERT counters and redisplay.
+
+@290F
+| Key: scroll the capture view forward one step (R7 = 1). Only effective for patterns >= 6
+| (FOX/FOXT/user, whose data is meaningful text) and only on the buffer page 7.
+=2911 pattern < 6 -> ignore
+=291B only on buffer page 7
+=2922 move capture view by R7
+
+@2927
+| Key: scroll the capture view backwards (R7 = FFh), shares the code of BERT_KEY_SCROLL_FWD.
+
+@292B
+| Key: next results page. On the capture page 7 a fast/repeated key (last key code B5h = 85h)
+| instead jumps the view to the newest data.
+=292F not buffer page -> just next page
+=2932 B5h = 85h: fast key (?)
+
+@2943
+| Key: previous results page. On the capture page 7 with fast key (B5h = 85h) jump the view
+| to the start of the buffer.
+=2947 not buffer page
+=294A fast key?
+
+@295B
+| Set the capture view pointer (page 1 5Ah/5Bh) to the newest position (write pointer
+| 58h/59h). Returns with P1 = page 2.
+=295E A:B = write pointer 58h/59h
+=2966 view pointer 5Ah/5Bh
+
+@2973
+| Set the capture view pointer to the oldest record (page 1 56h/57h) advanced by 16 records
+| of 3 bytes (CAP_PTR_NEXT handles the ring wrap), i.e. the first full screen of data (?).
+| Out: page 1 5Ah/5Bh; R3:R4 = new pointer; P1 = page 2.
+=2976 R3:R4 = oldest record 56h/57h
+=297E 16 records forward
+=2985 store as view pointer
+
+@2991
+| Clear all BERT results (TBL_8453[1], also via the clear key): internal RAM 59h-63h
+| (bits received 59h-5Ch, bit errors 5Dh-60h, parity errors 61h-63h) with interrupts off, and
+| page 3 7Eh-93h (seconds, frame errors, sync lost, time-outs, blocks, block errors).
+| Clears latch bit 2Dh.4 (error LED (?)) and writes the latch, then continues in
+| TIMER_RESET_ARM (78C0h) which resets the elapsed time.
+=2991 11 bytes of internal RAM from 59h
+=2995 atomic vs. ISRs
+=29A1 page 3 7Eh..93h, 22 bytes
+=29AD latch shadow 2Dh: bit4 off
+=29B9 tail-jump: reset timer state
+
+@29BC
+| Show BERT results page ACh (0-9) through TBL_29C9: 0 bits, 1 blocks, 2 seconds, 3 sync lost
+| and time-outs, 4 BERT/BLERT rates, 5 parity/BCC errors, 6 frame errors/no sync, 7 capture
+| view (CAP_RENDER_LCD), 8/9 the alternative/current menu screens. Also TBL_842B[1].
+=29BC cursor state reset
+=29BF page index ACh
+
+@29DD
+| Page 0: "BITS RECD" / "BIT ERRS". Converts the 32-bit counters in internal RAM 59h-5Ch and
+| 5Dh-60h to BCD (page 1 F4h..) and prints them right-aligned (CONV_BCD_TO_DEC5_OR_EXP:
+| up to 5 digits, else mantissa + exponent) at CEh (line 1) and E7h (line 2).
+=29DD two label lines from 2BCEh
+=29E3 bits received (IRAM 59h, 4 bytes)
+=29EC -> line 1 at CEh
+=29F3 bit errors (IRAM 5Dh)
+=29FC -> line 2 at E7h
+
+@2A04
+| Page 1: "BLKS RECD" / "BLK ERRS" from the 24-bit counters page 3 8Eh-90h and 91h-93h
+| (little endian), converted with CONV_BIN24_TO_BCD and shown with 4 visible digits.
+=2A0A blocks received page 3 8Eh
+=2A1C -> line 1 at CEh
+=2A23 block errors page 3 91h
+=2A35 -> line 2 at E7h
+
+@2A3D
+| Page 2: "ERFREE SEC" (page 3 81h-83h) and "ERR'D SEC" (page 3 7Eh-80h), 24-bit counters.
+=2A46 error-free seconds 81h
+=2A5F errored seconds 7Eh
+
+@2A76
+| Page 3: "SYNC LOST" (byte page 3 8Ch) and "TIME OUTS" (word page 3 8Ah/8Bh, low first),
+| both with WORD_TO_DEC5.
+=2A7C sync-lost count 8Ch
+=2A90 time-out count 8Ah:8Bh
+
+@2AA1
+| Page 4: error rates in "0.0000e-00" notation.
+| Line 2 BLERT = block errors (page 3 91h) / blocks received (8Eh): skipped if no errors or if
+| errors > blocks; both 24-bit values go to BCD (page 1 E2h and E8h), SUB_4178 divides them
+| into a BCD fraction and FMT_FRACTION_SCI writes mantissa/exponent into the template at E2h.
+| Line 1 BERT = bit errors (IRAM 5Dh-60h) / bits received (59h-5Ch), same method, at C9h.
+| When printing (22h.4 set) the two halves are produced on alternate calls (FAh bit 0) (?).
+=2AA1 22h.4: alternate halves (?)
+=2AAE line 2 template "BLERT 0.0000e-00"
+=2AB9 block errors = 0 -> leave 0.0000e-00
+=2AC8 compare errors with blocks (3 bytes)
+=2ADB errors > blocks -> skip
+=2ADD both counters -> BCD at page 1 E2h/E8h
+=2B01 BCD divide E2h / E8h (4 bytes)
+=2B0C format into "d.dddde-NN"
+=2B1A line 1 template "BERT  0.0000e-00"
+=2B25 bit errors = 0 -> done
+=2B30 compare bit errors with bits received
+=2B43 errors > bits -> skip
+=2B45 32-bit counters -> BCD
+=2B5A divide (5 bytes)
+=2B65 format at C9h
+
+@2B6D
+| Page 5: "PAR ERRORS" (24-bit IRAM 61h-63h) / "BCC ERRORS" (24-bit page 3 84h-86h).
+=2B73 parity errors IRAM 61h, 3 bytes
+=2B83 BCC errors page 3 84h
+
+@2B9D
+| Page 6: "FRAME ERRS" (24-bit page 3 87h-89h) / "NO SYNC" (byte page 3 8Dh).
+=2BA3 frame errors page 3 87h
+=2BBC no-sync count 8Dh
+
+@2C91
+| Print the BERT setup (TBL_847B[1]): header line ("BERT-pattern-length"), timeout line,
+| "SIMPLEX ? " + N/Y from ADh bit 0, then the line parameters (PRINT_SETUP_LINE_PARAMS).
+=2CA3 build "SIMPLEX ? " in page-0 line buffer
+=2CAE A = setup byte ADh
+=2CB7 'N'
+=2CBB 'Y'
+=2CBF print the line buffer
+
+@2CC6
+| Print BERT results (TBL_848F[1]): render every result page 0-6 into the LCD buffers and
+| print both lines of each, then print the capture buffer contents.
+
+@2CF7
+| Entry of the XMIT (transmit) setup menu, menu 9. MENU_GOTO shows it; key 86h jumps to the
+| FLOW CONTROL field, 87h to the source field (falls into XMIT_EDIT_SOURCE), else beep.
+
+@2D08
+| Source field: FIELD_CHOICE_HEXDIGIT with descriptor 2D7Eh chooses PATTERN / KEY / usr
+| (xram 9Ch bits 0-1) plus a user message hex digit (xram A1h high nibble). The values come
+| back in FAh/FBh and are merged into 9Ch/A1h; the exit key dispatches via TBL_2D74
+| (RUN, redo, redo, back to menu, next field by source).
+=2D08 header "XMIT-..."
+=2D11 current source (9Ch bits 0-1)
+=2D19 | user msg nibble (A1h high)
+=2D27 FBh = user digit -> A1h high nibble
+=2D37 FAh = source -> 9Ch bits 0-1
+
+@2D4D
+| Next field after the source: dispatch on source type (9Ch bits 0-1) through the small
+| table at 2D59h: PATTERN -> LINE LENGTH, KEY -> back to the mode screen (431Dh, nothing
+| more to set), usr -> NEWLINE.
+
+@2D84
+| LINE LENGTH field: 3 decimal digits at EAh (cursor 4Dh), parsed into FAh/FBh. Values > 255
+| beep; else xram 9Eh = value and the key dispatches via table 2DB6h.
+=2D87 CBh-1: field length adjust (?)
+=2D8D line 2 "LINE LENGTH= nnn"
+=2D9D parse -> FAh:FBh
+=2DA9 9Eh = line length
+
+@2DC2
+| After LINE LENGTH: a length of 0 means no line formatting -> go straight to FLOW CONTROL,
+| otherwise continue with NEWLINE.
+
+@2DCB
+| Build line 2 "LINE LENGTH= nnn" from xram 9Eh (5 digits at E5h.., first two hidden by
+| ' ' at E8h and FFh skip mark at E9h). Uses FAh/FBh as scratch.
+
+@2DF2
+| NEWLINE field: two hex bytes edited at E7h and ECh (INPUT_FIELD_MODE3, cursor 4Ah),
+| converted into xram 9Fh/A0h (the newline sequence, also used by PRINT_NEWLINE). Key via
+| TBL_2E14: redo, back, next (# OF PADS), key loop, RUN.
+=2DF5 line 2 "NEWLINE = hh-hh"
+=2E01 first char -> 9Fh
+=2E08 second char -> A0h
+
+@2E22
+| Back key from NEWLINE: to the source field when the source is KEY/usr, otherwise to the
+| LINE LENGTH field.
+
+@2E30
+| Build line 2 "NEWLINE = hh-hh" from xram 9Fh/A0h (hex at E7h and ECh).
+
+@2E45
+| "# OF PADS" field: one digit at E8h (INPUT_FIELD_MODE2, cursor 4Bh), low nibble stored in
+| xram A1h low nibble (user message number in the high nibble is kept). Key via TBL_2E6B.
+=2E53 digit & 0Fh -> A1h low nibble
+
+@2E77
+| After # OF PADS: if pads > 0 ask for the PAD CHARC, else skip to PAGE LENGTH.
+
+@2E81
+| Build line 2 "# OF PADS= n" from xram A1h low nibble (digit at E8h).
+
+@2E96
+| PAD CHARC field: hex byte at E8h (INPUT_FIELD_MODE3), stored to xram A2h. Key via TBL_2EB3.
+
+@2EC1
+| Build line 2 "PAD CHARC= hh" from xram A2h.
+
+@2ED1
+| PAGE LENGTH field: lines per page, 3 decimal digits at EAh (cursor 4Dh), > 255 beeps,
+| else xram A3h = value; key via TBL_2F00.
+=2ED4 D2h = FEh: hide part of line 1 (?)
+=2EEC > 255 -> invalid
+=2EF4 A3h = page length
+
+@2F0C
+| After PAGE LENGTH: nonzero -> FORM-FEED field, zero (no paging) -> FLOW CONTROL.
+
+@2F14
+| Build line 2 "PAGE LENGTH= nnn" from xram A3h (only 3 digits visible).
+
+@2F37
+| FORM-FEED field: hex byte at E8h, stored to xram A4h (char sent at page end). Key via
+| TBL_2F54.
+
+@2F62
+| Build line 2 "FORM-FEED= hh" from xram A4h.
+
+@2F72
+| "# OF PAGES" field: 3 decimal digits at EAh, > 255 beeps, else xram A5h = value. Key via
+| TBL_2F99 (redo, back to FORM-FEED, FLOW CONTROL, key loop, RUN).
+=2F8D A5h = number of pages
+
+@2FA5
+| Build line 2 "# OF PAGES = nnn" from xram A5h.
+
+@2FC8
+| FLOW CONTROL? Y/N field (descriptor 2FF0h). The stored bit is xram A6h bit 2 (set = N,
+| i.e. no flow control: field value 0 = Y, 1 = N (?)). Key via TBL_2FE6.
+=2FCB A = A6h bit 2
+=2FD8 continuation: C = choice -> A6h.2
+
+@300C
+| After FLOW CONTROL: A6h bit 2 set (no flow control) -> back to the mode screen (431Dh);
+| otherwise ask for the flow-control unit.
+
+@3015
+| Flow-control unit field (descriptor 303Bh): CHARC / LINE / PAGE in xram A6h bits 0-1, i.e.
+| X-ON/X-OFF is checked after every char, line or page (?). Key via TBL_3031.
+=3020 merge choice into A6h bits 0-1
+
+@3056
+| X-ON / X-OFF field: two hex chars at E2h and EDh (INPUT_FIELD_MODE3, cursor 45h). Every
+| exit path first parses both fields (XMIT_PARSE_XON_XOFF) into xram A7h/A8h; key table
+| 30BFh. On the second field (308Fh) a separate key table 30A7h is used.
+=305E edit, continuation with key index in A
+
+@3067
+| Parse the X-ON (E2h) and X-OFF (EDh) hex fields of line 2 into xram A7h and A8h.
+| The X-ON/X-OFF key handlers of XMIT_EDIT_XON_XOFF follow this routine (commented here).
+=3076 store, redo
+=307B store, back to unit field
+=3080 store, back to mode screen
+=3086 store, RUN
+=308C store, then edit X-OFF field
+=308F show X-OFF at EDh, cursor 4Eh
+=309E wait key on X-OFF field
+
+@30CD
+| Build line 2 "X-ON=hh X-OFF=hh" from xram A7h/A8h.
+
+@30E4
+| Menu 9 init / XMIT header line 1 "XMIT-P-L000-P000": the source letter at C9h ('P', 'K',
+| or "USER: n" for user messages), the line length 9Eh as 3 digits at CDh (pattern source),
+| and the page length A3h at D4h. Resets the cursor state.
+=30E4 template at C2h
+=30EC source type 9Ch bits 0-1
+=30F5 KEY: 'K'
+=30FD usr: "USER: " + message digit
+=310B PATTERN: line length 3 digits
+=3116 page length 3 digits at D4h
+
+@3125
+| A = ASCII hex digit of the user message number (xram A1h high nibble). Page 2 expected.
+
+@31F2
+| XMIT start check (TBL_8417[9]) before the transmit test is started:
+| - setup byte 0Bh low = 5 with PATTERN source -> error message 14h,
+| - usr source with an empty message -> SHOW_HEX_DIGIT_ERROR (message number),
+| - KEY source with protocol (setup byte 2 & 3) = 2 (BOP) -> error message 17h.
+=31F8 PATTERN source?
+=3204 usr source?
+=320C R7 = message number
+=321D KEY source and BOP?
+
+@322C
+| Previous run-display page: xram 9Ch bits 2-3 (values 0, 4, 8) decremented by 4, 0 wraps to
+| 8; other bits kept. Also used by the KBD option handler at 4F99h.
+=3237 bits - 4, borrow -> 8
+
+@3241
+| Next run-display page: 9Ch bits 2-3 + 4, 0Ch wraps to 0.
+
+@3254
+| Empty hook for mode 9 in the per-mode table at 83DBh. Just RET.
+
+@3255
+| Run-time display loop of XMIT (TBL_83EF[9]): show page (XMIT_SHOW_RUN_PAGE), yield to the
+| key loop, dispatch the key index through XMIT_RUN_KEY_TABLE (3263h): 3 = clear, 5 = refresh,
+| 6/7 = previous/next page, 8/9 = scroll capture view, 10 = RUN/stop, others beep.
+
+@3279
+| Key: reset results/timer state (MENU_REDISP_TIMER_INIT) and redisplay.
+
+@327E
+| Key: previous page; on page 0 (capture view) a fast key (B5h = 85h) jumps to the oldest data.
+=3282 page 0 = capture view?
+
+@3297
+| Key: next page; on page 0 with fast key jump the capture view to the newest data.
+
+@32B0
+| Key: move the capture view forward (R7 = 1).
+
+@32B7
+| Key: move the capture view backwards (R7 = FFh).
+
+@32BB
+| Show the XMIT run page selected by xram 9Ch bits 2-3: 0 = captured data (CAP_RENDER_LCD),
+| 1 = current menu screen, 2 = alternative menu screen. The entry 32C3h (A = page) is also
+| used by the ECHO display (7F8Bh).
+=32C1 A = page 0..2
+=32C9 page 1
+=32D0 page 2
+
+@32D4
+| Print the XMIT setup (TBL_847B[9]): "XMIT-" + PATTERN / KEY / USER: n, then one printed
+| line per formatting field (line length, newline, pads, pad char, page length, form feed,
+| number of pages) using the LCD line-2 builders, "FLOW CONTROL? " Y + CHARC/LINE/PAGE or N,
+| the X-ON/X-OFF line, and finally the line parameters.
+=32D4 "XMIT-" into page-0 line buffer
+=32DF source type (9Ch)
+=32EC PATTERN
+=32F1 KEY
+=32F6 USER: + digit
+=330C print, then the field lines
+=333C "FLOW CONTROL?" + space
+=334C A6h: bit2 = no flow control
+=3355 'Y' + unit text
+=336F 'N'
+=3383 X-ON/X-OFF line
+
+@34D1
+| Load the walk state of the user-message / buffer printer from page-current XRAM 51h-54h:
+| DPTR (negative remaining length counter), R3 = byte offset, R4 = page select value (P1).
+| R1 is preserved (pushed as register 11h, bank 2).
+
+@34E5
+| Store DPTR, R3, R4 into XRAM 51h-54h (inverse of MSG_LOAD_PTR_STATE); R1 preserved.
+
+@34F9
+| Store a 2-char mnemonic: index A into the 2-byte table at DPTR; writes both chars to @R0 and
+| one space (3-column cell). R3 is preserved (pushed as 13h).
+=34FB A*2 = table offset
+
+@350D
+| Store R7 spaces at XRAM @R0, R0 advances. R7 >= 1.
+
+@3514
+| A = byte from code table @(A+DPTR) (code translation), then falls into PUT_PRINTABLE_CHAR.
+
+@3515
+| Store a 3-column cell for character A: printable 21h-7Eh -> char + 2 spaces; anything else
+| (control, space, DEL, 8-bit) -> 3 spaces. Out: R0 += 3.
+=3517 < 21h: not printable
+=351D >= 7Fh: not printable
+
+@352E
+| DPTR = -DPTR (two's complement). Used to turn a length into an up-counter that reaches 0.
+
+@3542
+| Decode one character (byte @R1) according to the code set in XRAM 56h and store a
+| 3-column cell at @R0 (page 0 line buffer):
+|  0 ASCII:  bit7 dropped; 21h-7Eh printed, 00h-20h and 7Fh as mnemonics (table 33DDh).
+|  1 EBCDIC: >= 41h translated via table 7C20h; below as mnemonics (3421h).
+|  2 EBCD:   6-bit; 1Ch/1Fh switch the shift state 27h (upper/lower), 00h -> mnemonic 10h;
+|            graphic codes via 7D20h (lower) / 7D60h (upper), control codes via table 34A3h.
+|  3 Baudot: 5-bit; 1Bh FIGS / 1Fh LTRS set 27h and print UC/LC; 00h/02h/04h/08h print
+|            blank/LF/SP/CR (34C5h); letters 7DA0h, figures 7DC0h.
+|  4 user:   translation table selected by XRAM 59h (PUT_DECODED_USER_CODE).
+| The walk state is loaded first (MSG_LOAD_PTR_STATE).
+=3545 code set 0..4
+=3559 ASCII
+=3562 DEL -> mnemonic index 21h
+=3570 DEL shown as "DE"
+=357A EBCDIC
+=3581 graphic: translate via 7C20h
+=3589 control: mnemonic
+=3591 EBCD (6 bit)
+=3595 1Ch: upper-case shift
+=359D 1Fh: lower-case shift
+=35A7 00h -> mnemonic 10h
+=35AB low nibble >= 0Ch: control group
+=35B2 lower shift: table 7D20h
+=35BE upper shift: table 7D60h
+=35C6 control index = (hi*4) + lo - 0Ch
+=35DD Baudot (5 bit)
+=35E1 1Bh FIGS -> 27h = 1, "UC"
+=35EB 1Fh LTRS -> 27h = 0, "LC"
+=35F5 00h blank, 02h LF, 04h SP, 08h CR
+=360B letters (LTRS) table 7DA0h
+=3617 figures (FIGS) table 7DC0h
+
+@3627
+| Code set 4 (user code): page 1 holds a pointer table at offset 2*n (n = XRAM 59h, table
+| number); the char is added to the table offset (carry -> next page) and the translated
+| byte is read and stored with PUT_PRINTABLE_CHAR.
+=362D table number (59h) * 2 + 1
+=3636 R4 = page, A = offset of table
+=363A + char (carry -> next page)
+=363E read translated char from that page
+
+@364D
+| Advance the walk state: R3:R4 += 1 (offset, page select on overflow), save it, R1 += 1.
+
+@365A
+| Print all defined user messages (called from the print menu 96FAh). Header "USER MESSAGES:"
+| and the "BUF REMAINS=" line, then for message 0..15 (counter 26h) with nonzero length:
+| "USER-n-lll-CODE     REPEAT =r" (code: ASCII/EBCDIC/EBCD/BAUDOT/USER #t from page 1
+| 42h+n, repeat count page 1 22h+n), followed by blocks of 20 bytes: one line in hex
+| ("hh ") and one line of 3-column decoded characters (PUT_DECODED_CHAR).
+| State: DPTR = -remaining length, R3/R4 = position (offset/page), saved in XRAM 51h-54h,
+| copied data in page 0 70h-83h, 27h = shift state, 56h = code set, 59h = user table.
+=3674 message number 26h = 0
+=367C all 16 done
+=3680 empty message -> next
+=368D "USER-" + hex digit + '-'
+=36A1 length as 3 digits
+=36AF code type page 1 42h+n
+=36BC code set 0..4 -> 56h, computed jump
+=36E9 user code: "-USER #" + table digit
+=3701 "     REPEAT =" + digit
+=3717 print header line
+=371D DPTR = -length
+=372D R3:R4 = start pointer (page 1 2n/2n+1)
+=373C copy next 20 bytes to page 0 70h..
+=3744 read via the message's page (P1 = R4)
+=3755 hex line
+=3769 20 bytes done
+=3772 message end reached
+=377D decoded line
+=3787 20 chars done -> print, next block
+=3795 count up DPTR, 0 = message end
+=37A2 next message
+=37AC next 20-byte block
+
+@37D0
+| Capture printout helper: A = status byte of a record. Bit 2 sets the shift state 27h
+| (upper case) else 0; if bit 0 (char present) the char @R1 is decoded (PUT_DECODED_CHAR),
+| else 3 spaces.
+
+@37E6
+| Capture printout helper: if status bit 0 is set store the hex of the byte @R1 (R1++),
+| else 2 spaces and R1++.
+
+@37F4
+| If the record position R3:R4 equals the marked position (XRAM 60h/61h, the trigger/trap
+| point copied from page 1 5Ch) set bit 4 in A (record marker). R1 preserved.
+
+@380E
+| A = '*' if bit 4 of the status byte @R1 is set (marked record), else ' '.
+
+@381A
+| Advance the buffer position R3 (offset) / R4 (page select byte) by one byte. At the end of
+| XRAM (R4 wraps to 00h) restart at E8h:00h (ring buffer start), or at E9h:02h in menu 3
+| (POLL), whose buffer starts later.
+=3822 menu 3 (POLL) uses a different start
+
+@3831
+| A = FFh if R3:R4 equals the end position in XRAM 5Ch/5Dh (page 0), else 0. P1 and R1
+| preserved.
+
+@384D
+| A = NOT 24h.6 (0/1): selects on which of the two printed lines the record marker '*' is
+| shown (24h.6 = DTE/DCE port selection) (?).
+
+@3853
+| Save R6 (number of records on the current print line) in XRAM 55h.
+
+@385C
+| Restore R6 from XRAM 55h.
+
+@3865
+| End pointer XRAM 5Ch/5Dh += 3 bytes (one record), with ring wrap.
+
+@387B
+| Print the capture buffer (from BERT/ECHO/MON print results and 0DC6h). The capture pointers
+| of page 1 56h-5Dh (oldest 56h, write 58h, view 5Ah, trigger 5Ch) are copied to page 0
+| 5Ah-61h; printing starts at the view/start record and ends one record after the write
+| pointer. Records are 3 bytes: status (low nibble flags, bit0/bit1 = char on pin 2/pin 3),
+| char 1, char 2. Empty records (status low nibble 0) are skipped. Up to 20 records are
+| gathered in page 0 70h-ABh, then printed as:
+|   "pin 2 " marker + hex of char 1 ...   (and decoded line when a code set is selected)
+|   "pin 3 " marker + hex of char 2 ...   (and decoded line)
+| 26h = display mode from page 1 53h (low nibble: code set + 1, 0 = hex only; high nibble:
+| user table).
+=3881 26h = display/code mode 53h
+=388A copy page 1 56h-5Dh to page 0 5Ah-61h
+=389D start = view pointer
+=38A9 end = write pointer + 1 record
+=38B6 next print line
+=38BC end reached -> done
+=38C4 gather records into page 0 70h..
+=38D3 empty record?
+=38D7 skip 3 bytes
+=38E3 mark trigger record, copy status
+=38F0 copy the two data bytes
+=3905 line full (20 records)?
+=390B nothing gathered -> done
+=3911 "pin 2 " row
+=3920 marker on this row?
+=392E hex of char 1 if status bit0
+=393B decoded row wanted?
+=3942 code set = nibble - 1
+=3965 "pin 3 " row
+=3982 status >> 1: bit1 -> char 2 present
+=3990 decoded row for pin 3?
+
+@39B7
+| Even-channel (ch B) end-of-block handler, called from the Tx ISR when the block counter has
+| run out (20h.3). Works with the Tx state in 3Fh (bit1 block active, bit5 trailer sent,
+| bit7 inside STX..ETX). Returns C=0 when another character was written (BCC byte or FFh pad)
+| and C=1 when the block is complete (WR0 = 28h, reset Tx int pending, nothing written).
+|  - software BCC (24h.7) in an active block: send the LRC byte 29h once (bit5).
+|  - sync CRC or BOP: WR0 28h and set bit5 (SCC appends CRC/flags on underrun) (?).
+|  - then up to 3 pad characters FFh, counted in page 3 6Bh (4 -> 1); before the last pads
+|    parity is switched off in WR4 (shadow 4Dh bit0 cleared).
+=39B7 B = Tx state 3Fh
+=39BA BOP -> 39EB
+=39BD async -> 39DD
+=39C9 sync + software LRC -> 39CE
+=39D1 send LRC byte 29h, mark sent
+=39DD async: LRC pending?
+=39EB trailer already done -> pads
+=39EE BOP: 39h = 33h, reload WR10
+=39FE WR0 28h: reset Tx int pending
+=3A0B BOP: 39h = 2*(39h-33h) wait time (?)
+=3A19 pad countdown page 3 6Bh
+=3A27 all pads sent: reload 4, done
+=3A2A WR0 28h reset Tx int pending, C=1
+=3A32 count 2: WR4 parity off
+=3A3E send pad FFh, C=0
+
+@3A46
+| Send character A on the even channel with block-check handling. A is masked with the
+| char mask 40h. Without block check (20h.4 clear) it just writes (SCC_EVEN_TX_WRITE).
+| Software LRC (24h.7): SOH/STX starts a block (bit1+bit7, 29h = 0, char not counted), ETX
+| alone starts a block with 29h = ETX, otherwise 29h ^= char except SYN chars (39h/3Ah) in
+| sync mode; ETX/ETB ends the block (bit7 cleared) so the next end-of-block sends 29h.
+| SCC CRC: inside a block (bit7) WR5 Tx-CRC-enable is set and cleared again for chars that
+| must not enter the CRC (SYN, DLE in transparent mode); DLE (10h) toggles bit6, bit4 is
+| transparent mode (started by DLE STX). ETX/ETB/ITB (03h/26h/17h/1Fh) not preceded by DLE
+| ends the block: WR0 C0h (reset Tx underrun/EOM latch, CRC goes out on underrun) and
+| WR6 = FFh. Outside a block SOH/STX set bit7/bit1 (and bit4 if after DLE).
+| Out: R6 = char written, 3Fh = new state. BOP (23h.6) bypasses the state machine.
+=3A46 mask to char length
+=3A48 no block check -> plain write
+=3A4B software LRC?
+=3A4F B = state 3Fh
+=3A52 BOP: write directly
+=3A55 inside block -> CRC handling
+=3A5B LRC: block active?
+=3A62 sync: SYN chars not counted
+=3A6F accumulate LRC
+=3A71 ETX/ETB: end of block
+=3A7A SOH/STX: start, 29h = 0
+=3A88 ETX outside block: start with 29h = 03h
+=3A91 CRC: WR5 with Tx CRC enable
+=3A9E SYN char: exclude from CRC unless transparent
+=3AB4 DLE: toggle DLE-seen bit6
+=3ABF WR5 Tx CRC enable off for this char
+
+@3AC4
+| Tail of SCC_EVEN_TX_PUT_CHAR: save the state B into 3Fh, then write the char.
+
+@3AC7
+| Write char A to the even-channel data register WR8 (FD10h). With forced parity (22h.0 and
+| 22h.1 set) the parity bit mask 41h is ORed in (mark parity done in software). Out: R6 = A.
+| (Also contains the shared tail code of the previous routine, commented here.)
+=3AD5 ETX / ITB 1Fh / ETB?
+=3AF2 end of block: clear bit7
+=3AF5 WR0 C0h reset Tx underrun/EOM latch
+=3AFB WR6 = FFh
+=3B04 outside block: DLE toggles bit6
+=3B16 SOH/STX: block start, CRC on
+=3B1C DLE STX: transparent (bit4)
+
+@3B23
+| C = 1 if A is SOH (01h) or STX (02h), i.e. a block-start character.
+
+@3B2F
+| C = 1 if A ends a block: ETX (03h) always, ETB only in sync mode (17h when 24h.4 = ASCII,
+| 26h for EBCDIC).
+
+@3B46
+| Receive one character from the even channel (ch B), called by the Rx ISRs.
+| Reads RR1 into R7 (status: bit4 parity, bit5 overrun, bit6 CRC/framing, bit7 end of frame);
+| on a special condition WR0 = 30h (error reset). Reads the char from RR8. With forced parity
+| (22h.0) the parity bit 41h is checked by software (22h.1 = expect mark) and a mismatch sets
+| R7 bit4. The char is masked with 40h (R6 = A = char).
+| Sync modes (not BOP): optional SYN counting (25h.4: char = 3Bh decrements 47h; after 3Ch
+| consecutive SYNs R7 = 80h, sync lost, re-enter hunt, C=1). Then the block/CRC state in 3Fh
+| (like the Tx side): chars inside a block are included in the Rx CRC through WR3 bit3;
+| at block end the 2 CRC bytes are received (bit2/bit3) and the checker is reset (WR3 hunt,
+| WR0 40h reset Rx CRC checker), returning C=1 with R7 bit6 = CRC error from the SCC.
+| Software LRC (24h.7, 3C6Fh): accumulate in 29h; the char after ETX is the LRC, compared
+| with 29h -> R7 bit6 = BCC error, C=1.
+| Out: A = char, R7 = status, C = 1 at end of block / sync loss.
+=3B46 R7 = RR1 special Rx status
+=3B4B parity error: WR0 30h error reset
+=3B54 read data RR8
+=3B58 software parity check
+=3B5E 22h.1: expect bit set (mark)
+=3B63 mismatch: R7 bit4 = parity error
+=3B6C mask char, B = state
+=3B72 software LRC -> 3C6F
+=3B7B async or BOP: nothing more, C=0
+=3B83 receiving CRC bytes?
+=3B86 SYN counting enabled?
+=3B8B SYN char 3Bh?
+=3B96 count down 47h
+=3B99 too many SYNs: R7 = 80h sync lost
+=3BA1 first/second CRC byte
+=3BB6 outside block: DLE / SOH / STX
+=3BD9 not SYN: reload SYN counter
+=3BDC block check off -> done
+=3BEA in block: SYN not in CRC
+=3C00 DLE in transparent mode
+=3C0D ETX / ITB / ETB ends block
+=3C2A block end: expect CRC bytes
+=3C32 WR3 shadow 50h: bit3 Rx CRC enable = C
+=3C46 CRC bytes received: second?
+=3C51 block done: WR3 hunt, WR0 40h reset Rx CRC
+=3C6F software LRC receive
+=3C78 SYN counting as above
+=3C8D in block: SYN chars not counted
+=3CA1 accumulate LRC in 29h
+=3CA5 SOH/STX start
+=3CAE ETX: next char is the LRC
+=3CBA LRC char: compare with 29h
+=3CC4 mismatch: R7 bit6 = BCC error
+
+@3CD5
+| Odd-channel (ch A) end-of-block handler, identical to SCC_EVEN_TX_END_OF_BLOCK but with
+| Tx state 3Eh, LRC accumulator 28h, odd-channel registers (FD01h.., WR4 shadow 5Ah,
+| WR10 shadow 61h). C=1 when the block is complete, C=0 when a trailer/pad char was sent.
+=3CD5 B = Tx state 3Eh
+=3CEF send LRC byte 28h
+=3D09 trailer done -> pads
+=3D1C WR0 28h reset Tx int pending
+=3D37 pad countdown page 3 6Bh
+=3D48 done, C=1
+=3D50 count 2: WR4 parity off
+=3D5C send pad FFh
+
+@3D64
+| Odd-channel version of SCC_EVEN_TX_PUT_CHAR (state 3Eh, LRC 28h, WR5 shadow 5Eh, odd-channel
+| WR0/WR5/WR6/WR8 at FD01h/FD0Bh/FD0Dh/FD11h).
+=3D64 mask to char length
+=3D69 software LRC?
+=3D73 inside block -> CRC handling
+=3D8D accumulate LRC 28h
+=3D98 SOH/STX: block start
+=3DAF WR5 with Tx CRC enable
+=3DDB WR5 CRC enable off for this char
+
+@3DE0
+| Tail of SCC_ODD_TX_PUT_CHAR: save state B in 3Eh, then write the char.
+
+@3DE3
+| Write char A to odd-channel WR8 (FD11h), ORing the forced parity bit 41h when 22h.0 and
+| 22h.1 are set. Out: R6 = A.
+| (Also contains the shared tail code of the previous routine, commented here.)
+=3E0E end of block: WR0 C0h, WR6 FFh
+=3E20 outside block: DLE / SOH / STX
+
+@3E3F
+| Odd-channel version of SCC_EVEN_RX_GET_CHAR: RR1/RR8 at FD03h/FD11h, state 3Eh, LRC 28h,
+| SYN counter 3Dh (reload 3Ch), WR3 shadow 5Dh. Out: A = char, R7 = status, C = block end.
+=3E3F R7 = RR1 status
+=3E4D read data RR8
+=3E65 mask char, B = state
+=3E84 SYN char 3Bh: count 3Dh
+=3E95 sync lost: R7 = 80h
+=3F2B WR3 shadow 5Dh: Rx CRC enable = C
+=3F4A block done: hunt, reset Rx CRC
+=3F68 software LRC receive
+=3FB3 LRC char: compare with 28h
+
+@3FCE
+| Format a BCD fraction (R2 bytes in page 1 at F4h.., unpacked by SUB_4069 into ASCII digits)
+| into the "d.dddde-NN" template at page 2 @R0: the first digit is written to @R0; if it is
+| '1' (ratio = 1) the template is left as is. Otherwise leading '0' digits are skipped and
+| counted in R7 (the exponent), the first significant digit replaces the leading digit, the
+| next 4 digits follow after the '.', and R7 is written as two decimal digits after "e-".
+| Expects page 2 selected; switches P1 to page 1 for reads.
+=3FD1 unpack BCD to digits, DPTR = first
+=3FD9 ratio 1.0 -> leave
+=3FDD R7 = exponent (count of zeros)
+=3FE3 skip leading zeros
+=3FF3 first significant digit
+=3FF8 then up to 4 more digits
